@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Obsidian Görev & Sınav Planlayıcı</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Özel Windows Başlık Çubuğu -->
+  <header class="titlebar">
+    <div class="titlebar-drag">
+      <div class="brand-gem"></div>
+      <span class="brand-title">Obsidian Planlayıcı</span>
+      <span id="syncBadge" class="sync-badge" title="D:\ai-studio\memory\vault\00-Planner ile çift yönlü canlı senkronize">
+        <span class="sync-dot"></span> Obsidian Canlı Senkron
+      </span>
+    </div>
+    <div class="titlebar-actions">
+      <button id="btnNewStickyQuick" class="tb-pill" title="Masaüstüne yeni yapışkan not aç">📌 + Yapışkan Not</button>
+      <button id="btnOpenObsidian" class="tb-pill tb-pill-purple" title="Obsidian kasasında aç">💎 Obsidian'da Aç</button>
+      <button class="win-btn" data-win="minimize" title="Küçült">─</button>
+      <button class="win-btn" data-win="maximize" title="Ekranı Kapla">☐</button>
+      <button class="win-btn win-close" data-win="close" title="Kapat (Yapışkan not açıksa tepsiye küçülür)">✕</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Sol Yan Menü -->
+    <aside class="sidebar">
+      <nav class="nav-menu">
+        <button class="nav-item active" data-tab="tasks">
+          <span class="nav-icon">✅</span>
+          <span>Görevler & İlerleme</span>
+          <span id="navCountTasks" class="nav-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="deadlines">
+          <span class="nav-icon">⏳</span>
+          <span>Sınav & Teslimler</span>
+          <span id="navCountEvents" class="nav-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="calendar">
+          <span class="nav-icon">📅</span>
+          <span>Takvim Görünümü</span>
+        </button>
+        <button class="nav-item" data-tab="stickies">
+          <span class="nav-icon">📌</span>
+          <span>Yapışkan Notlar</span>
+          <span id="navCountStickies" class="nav-badge">0</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-card">
+        <div class="sidebar-card-header">
+          <span>Genel Görev İlerlemesi</span>
+          <strong id="overallPctText">%0</strong>
+        </div>
+        <div class="progress-track">
+          <div id="overallPctBar" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="overallSubSummary" class="sidebar-subtext">0/0 görev tamamlandı</div>
+      </div>
+
+      <div class="sidebar-card urgent-box">
+        <div class="sidebar-card-title">🔥 Sıradaki Kritik Teslim / Sınav</div>
+        <div id="nextDeadlineBox" class="next-deadline-body">Kayıt yok</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="vault-path" title="D:\ai-studio\memory\vault\00-Planner">📁 studio / 00-Planner</div>
+        <button id="btnQuitAll" class="btn-ghost-danger" title="Tüm yapışkan notlarla birlikte uygulamadan tamamen çık">Tamamen Çık</button>
+      </div>
+    </aside>
+
+    <!-- Ana İçerik Alanı -->
+    <main class="main-content">
+      <!-- Üst KPI Kartları -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Ortalama İlerleme</div>
+          <div id="kpiAvgProgress" class="kpi-value">%0</div>
+          <div id="kpiSubtasksDone" class="kpi-meta">0/0 alt görev bitti</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Aktif Yapılacak İşler</div>
+          <div id="kpiOpenTasks" class="kpi-value">0</div>
+          <div id="kpiCompletedTasks" class="kpi-meta">0 tamamlandı</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Yaklaşan Proje Teslimi</div>
+          <div id="kpiDeadlines" class="kpi-value">0</div>
+          <div id="kpiNearestDeadline" class="kpi-meta">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Sınav Haftası / Sınavlar</div>
+          <div id="kpiExams" class="kpi-value">0</div>
+          <div id="kpiNearestExam" class="kpi-meta">-</div>
+        </div>
+      </section>
+
+      <!-- SEKME 1: GÖREVLER & ALT GÖREVLER -->
+      <section id="tab-tasks" class="tab-panel active">
+        <div class="panel-header">
+          <div>
+            <h2>Yapılacak Görevler & Alt Görev İlerlemesi</h2>
+            <p class="panel-sub">Alt görev ekledikçe/işaretledikçe görev ilerleme yüzdesi otomatik hesaplanır ve Obsidian'a yazılır.</p>
+          </div>
+          <button id="btnToggleTaskForm" class="btn-primary">+ Yeni Görev Ekle</button>
+        </div>
+
+        <!-- Yeni / Düzenle Görev Formu -->
+        <form id="taskForm" class="card form-card hidden">
+          <input type="hidden" id="taskEditId" />
+          <div class="form-row">
+            <div class="form-group flex-2">
+              <label>Görev Başlığı *</label>
+              <input type="text" id="taskTitle" placeholder="Örn: BİL4023 Makine Öğrenmesi Raporu" required />
+            </div>
+            <div class="form-group">
+              <label>Kategori</label>
+              <input type="text" id="taskCategory" list="categoryList" placeholder="Proje / Ders / Yazılım" value="Ders & Proje" />
+              <datalist id="categoryList">
+                <option value="Proje Teslimi"></option>
+                <option value="Sınav Hazırlığı"></option>
+                <option value="Yazılım"></option>
+                <option value="AI Studio"></option>
+                <option value="Kişisel"></option>
+              </datalist>
+            </div>
+            <div class="form-group">
+              <label>Öncelik</label>
+              <select id="taskPriority">
+                <option value="urgent">🔥 Acil</option>
+                <option value="high">⚡ Yüksek</option>
+                <option value="medium" selected>📌 Orta</option>
+                <option value="low">🌱 Düşük</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Son Tarih</label>
+              <input type="date" id="taskDueDate" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Açıklama / Notlar</label>
+            <input type="text" id="taskDescription" placeholder="Kısa açıklama veya teslim kriterleri..." />
+          </div>
+          <div class="form-actions">
+            <button type="button" id="btnCancelTaskForm" class="btn-secondary">İptal</button>
+            <button type="submit" class="btn-primary">Görevi Kaydet</button>
+          </div>
+        </form>
+
+        <!-- Filtre Çubuğu -->
+        <div class="filter-bar">
+          <div class="filter-pills">
+            <button class="pill active" data-filter="all">Tümü</button>
+            <button class="pill" data-filter="open">Yapılacaklar</button>
+            <button class="pill" data-filter="done">Tamamlananlar</button>
+            <button class="pill" data-filter="urgent">Acil & Yüksek</button>
+          </div>
+          <input type="search" id="taskSearch" class="search-input" placeholder="Görev veya alt görev ara..." />
+        </div>
+
+        <div id="tasksContainer" class="cards-stack"></div>
+      </section>
+
+      <!-- SEKME 2: SINAV HAFTASI & YAKLAŞAN PROJE TESLİMLERİ -->
+      <section id="tab-deadlines" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Sınav Haftası & Yaklaşan Proje Teslimleri</h2>
+            <p class="panel-sub">Vize/final sınav haftalarını ve ödev/proje son teslim tarihlerini geri sayımla takip et.</p>
+          </div>
+          <button id="btnToggleEventForm" class="btn-primary">+ Sınav / Teslim Ekle</button>
+        </div>
+
+        <form id="eventForm" class="card form-card hidden">
+          <input type="hidden" id="eventEditId" />
+          <div class="form-row">
+            <div class="form-group flex-2">
+              <label>Başlık *</label>
+              <input type="text" id="eventTitle" placeholder="Örn: BİL4023 Final Sınavı veya Proje Teslimi" required />
+            </div>
+            <div class="form-group">
+              <label>Tür</label>
+              <select id="eventType">
+                <option value="deadline">🚀 Proje / Ödev Teslimi</option>
+                <option value="exam">🎓 Sınav / Sınav Haftası</option>
+                <option value="event">📅 Takvim Etkinliği</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Ders / Proje Adı</label>
+              <input type="text" id="eventCourse" placeholder="Örn: BİL4023 Makine Öğrenmesi" />
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Başlangıç / Teslim Tarihi *</label>
+              <input type="date" id="eventDate" required />
+            </div>
+            <div class="form-group">
+              <label>Bitiş Tarihi (Sınav Haftası ise)</label>
+              <input type="date" id="eventEndDate" />
+            </div>
+            <div class="form-group">
+              <label>Saat</label>
+              <input type="time" id="eventTime" value="23:59" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label>Kritik Notlar (Sınav kapsamı, teslim yeri vb.)</label>
+            <input type="text" id="eventNotes" placeholder="Örn: Google Classroom üzerinden teslim, 250 kelime özet sorusu..." />
+          </div>
+          <div class="form-actions">
+            <button type="button" id="btnCancelEventForm" class="btn-secondary">İptal</button>
+            <button type="submit" class="btn-primary">Kaydet</button>
+          </div>
+        </form>
+
+        <div class="filter-pills" style="margin-bottom: 14px;">
+          <button class="pill active" data-efilter="all">Tümü</button>
+          <button class="pill" data-efilter="deadline">🚀 Proje Teslimleri</button>
+          <button class="pill" data-efilter="exam">🎓 Sınav Haftası & Sınavlar</button>
+          <button class="pill" data-efilter="event">📅 Diğer Etkinlikler</button>
+        </div>
+
+        <div id="eventsContainer" class="cards-stack"></div>
+      </section>
+
+      <!-- SEKME 3: AYLIK TAKVİM -->
+      <section id="tab-calendar" class="tab-panel">
+        <div class="calendar-layout">
+          <div class="card calendar-card">
+            <div class="cal-header">
+              <button id="calPrev" class="btn-secondary">◀ Önceki</button>
+              <h3 id="calMonthTitle">Aralık 2026</h3>
+              <div style="display:flex; gap:8px;">
+                <button id="calToday" class="btn-secondary">Bugün</button>
+                <button id="calNext" class="btn-secondary">Sonraki ▶</button>
+              </div>
+            </div>
+            <div class="cal-weekdays">
+              <span>Pzt</span><span>Sal</span><span>Çar</span><span>Per</span><span>Cum</span><span>Cmt</span><span>Paz</span>
+            </div>
+            <div id="calendarGrid" class="cal-grid"></div>
+          </div>
+
+          <div class="card cal-day-panel">
+            <h3 id="selectedDayTitle">Seçili Gün</h3>
+            <p class="panel-sub" style="margin-bottom: 12px;">Bu gündeki görevler, proje teslimleri ve sınavlar:</p>
+            <div id="selectedDayItems" class="day-items-list"></div>
+            <button id="btnAddEventOnDay" class="btn-primary" style="width: 100%; margin-top: 14px;">+ Bu Güne Sınav / Teslim Ekle</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- SEKME 4: MASAÜSTÜ YAPIŞKAN NOTLAR -->
+      <section id="tab-stickies" class="tab-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Masaüstü Yapışkan Notlar (Floating Widgets)</h2>
+            <p class="panel-sub">Masaüstünde bağımsız pencere olarak duran, alt görev ve ilerleme yüzdesi içeren yapışkan kartlar.</p>
+          </div>
+          <button id="btnCreateSticky" class="btn-primary">📌 + Yeni Yapışkan Not Oluştur</button>
+        </div>
+
+        <div id="stickiesGrid" class="stickies-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

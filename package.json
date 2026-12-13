@@ -1,0 +1,14 @@
+{
+  "name": "obsidian-planlayici",
+  "productName": "Obsidian Görev & Sınav Planlayıcı",
+  "version": "1.0.0",
+  "description": "Obsidian (D:\\ai-studio\\memory\\vault) çift yönlü senkronizasyonlu Windows masaüstü görev, alt görev ilerleme, takvim, sınav haftası, proje teslimi ve masaüstü yapışkan notlar uygulaması.",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

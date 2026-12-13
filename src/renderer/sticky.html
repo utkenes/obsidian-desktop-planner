@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Yapışkan Not</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+
+    body.theme-amber { background: linear-gradient(180deg, #332710 0%, #1c1710 100%); border-color: #926717; }
+    body.theme-emerald { background: linear-gradient(180deg, #0f2f25 0%, #111c19 100%); border-color: #158060; }
+    body.theme-sky { background: linear-gradient(180deg, #10293e 0%, #111a24 100%); border-color: #1971a8; }
+    body.theme-violet { background: linear-gradient(180deg, #271842 0%, #161224 100%); border-color: #6d3fc0; }
+    body.theme-rose { background: linear-gradient(180deg, #3a1523 0%, #1e1217 100%); border-color: #a4284e; }
+
+    .sticky-header {
+      -webkit-app-region: drag;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      background: rgba(0, 0, 0, 0.25);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .sticky-header-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .no-drag {
+      -webkit-app-region: no-drag;
+    }
+
+    .color-btn {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.75);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .title-input {
+      background: transparent;
+      border: none;
+      color: #fff;
+      font-weight: 700;
+      font-size: 13px;
+      width: 100%;
+      outline: none;
+    }
+
+    .title-input:focus {
+      background: rgba(0, 0, 0, 0.25);
+      border-radius: 4px;
+      padding: 1px 4px;
+    }
+
+    .pct-pill {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.14);
+      color: #fde68a;
+      flex-shrink: 0;
+    }
+
+    .hdr-actions {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .hdr-btn {
+      background: transparent;
+      border: none;
+      color: rgba(255, 255, 255, 0.75);
+      cursor: pointer;
+      width: 24px;
+      height: 24px;
+      border-radius: 5px;
+      font-size: 12.5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .hdr-btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+      color: #fff;
+    }
+
+    .hdr-btn.active-pin {
+      background: rgba(245, 158, 11, 0.28);
+      color: #fde047;
+    }
+
+    .hdr-close:hover {
+      background: #e11d48;
+      color: #fff;
+    }
+
+    .progress-bar-wrap {
+      height: 5px;
+      background: rgba(0, 0, 0, 0.35);
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #fbbf24, #34d399);
+      transition: width 0.25s ease;
+    }
+
+    .sticky-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 10px 11px;
+      gap: 9px;
+      overflow-y: auto;
+    }
+
+    body.collapsed .sticky-body {
+      display: none;
+    }
+
+    .note-area {
+      width: 100%;
+      min-height: 62px;
+      resize: vertical;
+      background: rgba(0, 0, 0, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      padding: 7px 9px;
+      color: #f1f5f9;
+      font-family: inherit;
+      font-size: 12.5px;
+      line-height: 1.4;
+      outline: none;
+    }
+
+    .note-area:focus {
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    .subtasks-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.7);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+
+    .sub-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .sub-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.16);
+    }
+
+    .sub-row input[type="checkbox"] {
+      width: 15px;
+      height: 15px;
+      accent-color: #10b981;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .sub-title {
+      flex: 1;
+      font-size: 12.5px;
+      word-break: break-word;
+    }
+
+    .sub-title.done {
+      text-decoration: line-through;
+      opacity: 0.55;
+    }
+
+    .sub-remove {
+      background: transparent;
+      border: none;
+      color: rgba(255, 255, 255, 0.5);
+      cursor: pointer;
+      font-size: 13px;
+      padding: 0 4px;
+    }
+
+    .sub-remove:hover {
+      color: #fda4af;
+    }
+
+    .add-sub-bar {
+      display: flex;
+      gap: 5px;
+      margin-top: auto;
+      padding-top: 4px;
+    }
+
+    .add-sub-bar input {
+      flex: 1;
+      background: rgba(0, 0, 0, 0.26);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 7px;
+      padding: 6px 8px;
+      color: #fff;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .add-sub-bar button {
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #fff;
+      border-radius: 7px;
+      padding: 0 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .add-sub-bar button:hover {
+      background: rgba(255, 255, 255, 0.26);
+    }
+
+    .manual-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.72);
+    }
+  </style>
+</head>
+<body class="theme-amber">
+  <div class="sticky-header">
+    <div class="sticky-header-left">
+      <button id="btnColor" class="color-btn no-drag" title="Not Rengini Değiştir" style="background:#f59e0b"></button>
+      <input id="stickyTitle" class="title-input no-drag" type="text" value="Yapışkan Not" />
+    </div>
+    <span id="pctPill" class="pct-pill">%0</span>
+    <div class="hdr-actions no-drag">
+      <button id="btnTop" class="hdr-btn active-pin" title="Her Zaman Üstte (Always on Top) Aç/Kapat">📌</button>
+      <button id="btnCollapse" class="hdr-btn" title="Daralt / Genişlet">▾</button>
+      <button id="btnNewSticky" class="hdr-btn" title="Yeni Yapışkan Not Aç">＋</button>
+      <button id="btnMainWin" class="hdr-btn" title="Ana Planlayıcıyı Aç">⌂</button>
+      <button id="btnCloseSticky" class="hdr-btn hdr-close" title="Masaüstünden Gizle (Obsidian'da korunur)">✕</button>
+    </div>
+  </div>
+
+  <div class="progress-bar-wrap">
+    <div id="pctFill" class="progress-bar-fill" style="width: 0%"></div>
+  </div>
+
+  <div class="sticky-body">
+    <textarea id="stickyContent" class="note-area" placeholder="Hızlı notlar, sınav / teslim hatırlatmaları..."></textarea>
+
+    <div id="manualSliderWrap" class="manual-slider-row" style="display:none;">
+      <span>İlerleme:</span>
+      <input id="manualSlider" type="range" min="0" max="100" step="5" value="0" style="flex:1; accent-color:#fbbf24;" />
+    </div>
+
+    <div class="subtasks-header">
+      <span>Alt Görevler</span>
+      <span id="subCounter">0/0</span>
+    </div>
+
+    <div id="subList" class="sub-list"></div>
+
+    <div class="add-sub-bar">
+      <input id="newSubInput" type="text" placeholder="+ Alt görev ekle..." />
+      <button id="btnAddSub" title="Alt görev ekle">+</button>
+    </div>
+  </div>
+
+  <script src="sticky.js"></script>
+</body>
+</html>
