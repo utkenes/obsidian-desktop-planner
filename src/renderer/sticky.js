@@ -9,6 +9,16 @@ const COLORS = [
   { id: "rose", hex: "#f43f5e" },
 ];
 
+const DRIFT_TEXT = {
+  completed: "✅ Tamamlandı",
+  on_track: "🟢 Takvimde",
+  at_risk: "🟡 Riskli",
+  behind_schedule: "🔴 Takvim Gerisinde",
+  overdue: "🔴 Süresi Geçti",
+  unscheduled: "⚪ Tarihsiz",
+};
+
+let fullState = { tasks: [], stickies: [] };
 let currentSticky = null;
 let typingTimer = null;
 
@@ -40,9 +50,57 @@ function renderSticky() {
     titleEl.value = currentSticky.title || "";
   }
 
+  const linkedTask = currentSticky.linkedTaskId
+    ? (fullState.tasks || []).find((t) => t.id === currentSticky.linkedTaskId)
+    : null;
+
+  const hudStrip = document.getElementById("hudStrip");
   const contentEl = document.getElementById("stickyContent");
-  if (document.activeElement !== contentEl) {
-    contentEl.value = currentSticky.content || "";
+  const tickEl = document.getElementById("hudExpectedTick");
+
+  if (linkedTask) {
+    hudStrip.classList.add("visible");
+    contentEl.style.display = "none";
+    const d = linkedTask.drift || { status: "on_track", expectedProgress: null, daysRemaining: null };
+    const remStr =
+      d.daysRemaining === null
+        ? ""
+        : d.daysRemaining < 0
+        ? ` • ${Math.abs(d.daysRemaining)}g geçti`
+        : d.daysRemaining === 0
+        ? " • BUGÜN!"
+        : ` • ${d.daysRemaining}g kaldı`;
+    document.getElementById("hudDriftText").textContent = `${DRIFT_TEXT[d.status] || "🟢 Takvimde"}${remStr}`;
+
+    const nextOpen = (currentSticky.subtasks || []).find((s) => !s.done);
+    document.getElementById("hudNextStep").textContent = nextOpen
+      ? `⚡ Sıradaki: ${nextOpen.title}`
+      : linkedTask.completed
+      ? "✅ Tüm adımlar tamamlandı"
+      : `⚡ Odak: ${linkedTask.title}`;
+
+    const cpEl = document.getElementById("hudCheckpoint");
+    if (linkedTask.sessionNote) {
+      cpEl.style.display = "block";
+      cpEl.textContent = `💬 ${linkedTask.sessionNote}`;
+    } else {
+      cpEl.style.display = "none";
+    }
+
+    if (!linkedTask.completed && d.expectedProgress !== null && d.expectedProgress > 0) {
+      tickEl.style.display = "block";
+      tickEl.style.left = `${Math.min(99, d.expectedProgress)}%`;
+      tickEl.title = `Beklenen takvim ilerlemesi: %${d.expectedProgress}`;
+    } else {
+      tickEl.style.display = "none";
+    }
+  } else {
+    hudStrip.classList.remove("visible");
+    contentEl.style.display = "block";
+    tickEl.style.display = "none";
+    if (document.activeElement !== contentEl) {
+      contentEl.value = currentSticky.content || "";
+    }
   }
 
   const pct = computeProgress(currentSticky);
@@ -65,15 +123,21 @@ function renderSticky() {
     sliderWrap.style.display = "none";
   }
 
+  let firstOpenHighlighted = false;
   document.getElementById("subList").innerHTML = subs
-    .map(
-      (s) => `
-      <div class="sub-row">
+    .map((s) => {
+      let highlightCls = "";
+      if (linkedTask && !s.done && !firstOpenHighlighted) {
+        highlightCls = "next-highlight";
+        firstOpenHighlighted = true;
+      }
+      return `
+      <div class="sub-row ${highlightCls}">
         <input type="checkbox" data-sub-toggle="${s.id}" ${s.done ? "checked" : ""} />
         <span class="sub-title ${s.done ? "done" : ""}">${escapeHtml(s.title)}</span>
         <button class="sub-remove" data-sub-del="${s.id}" title="Çıkar">✕</button>
-      </div>`
-    )
+      </div>`;
+    })
     .join("");
 }
 
@@ -85,11 +149,12 @@ async function savePatch(patch) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  const state = await window.plannerAPI.getState();
-  currentSticky = (state.stickies || []).find((s) => s.id === stickyId);
+  fullState = await window.plannerAPI.getState();
+  currentSticky = (fullState.stickies || []).find((s) => s.id === stickyId);
   renderSticky();
 
   window.plannerAPI.onStateUpdated((nextState) => {
+    fullState = nextState;
     const found = (nextState.stickies || []).find((s) => s.id === stickyId);
     if (found) {
       currentSticky = found;

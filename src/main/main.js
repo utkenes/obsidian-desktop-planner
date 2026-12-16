@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, screen } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { PlannerStore, PLANNER_DIR, makeId } = require("./store");
+const { PlannerStore, PLANNER_DIR, CALENDAR_ICS, makeId } = require("./store");
 
 let store;
 let mainWindow = null;
@@ -9,7 +9,6 @@ let tray = null;
 let isQuitting = false;
 const stickyWindows = new Map(); // stickyId -> BrowserWindow
 
-// Tek örnek (Single Instance) kilidi
 const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
@@ -45,13 +44,13 @@ function broadcastState(state, source = "app") {
 
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    width: 1260,
-    height: 820,
-    minWidth: 960,
-    minHeight: 640,
+    width: 1280,
+    height: 850,
+    minWidth: 980,
+    minHeight: 650,
     frame: false,
     backgroundColor: "#0f111a",
-    title: "Obsidian Görev & Sınav Planlayıcı",
+    title: "Obsidian Planlayıcı — Canlı Ajan Kokpiti & Masaüstü HUD",
     icon: createAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -63,7 +62,6 @@ function createMainWindow() {
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 
   mainWindow.on("close", (e) => {
-    // Eğer masaüstünde açık yapışkan not varsa sistem tepsisine küçült ki notlar kapanmasın
     if (!isQuitting && stickyWindows.size > 0 && tray) {
       e.preventDefault();
       mainWindow.hide();
@@ -88,11 +86,11 @@ function createOrShowStickyWindow(sticky, indexOffset = 0) {
 
   const display = screen.getPrimaryDisplay();
   const workArea = display.workArea;
-  const defaultX = workArea.x + workArea.width - 340 - (indexOffset % 4) * 28;
+  const defaultX = workArea.x + workArea.width - 350 - (indexOffset % 4) * 28;
   const defaultY = workArea.y + 40 + (indexOffset % 5) * 42;
 
-  const width = sticky.bounds?.width || 310;
-  const height = sticky.collapsed ? 58 : sticky.bounds?.height || 370;
+  const width = sticky.bounds?.width || 320;
+  const height = sticky.collapsed ? 58 : sticky.bounds?.height || 390;
   const x = Number.isFinite(sticky.bounds?.x) ? sticky.bounds.x : defaultX;
   const y = Number.isFinite(sticky.bounds?.y) ? sticky.bounds.y : defaultY;
 
@@ -101,7 +99,7 @@ function createOrShowStickyWindow(sticky, indexOffset = 0) {
     y,
     width,
     height,
-    minWidth: 250,
+    minWidth: 260,
     minHeight: 58,
     frame: false,
     transparent: false,
@@ -109,7 +107,7 @@ function createOrShowStickyWindow(sticky, indexOffset = 0) {
     skipTaskbar: false,
     resizable: !sticky.collapsed,
     backgroundColor: "#1b1d2a",
-    title: sticky.title || "Yapışkan Not",
+    title: sticky.title || "Masaüstü HUD",
     icon: createAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -140,7 +138,7 @@ function createOrShowStickyWindow(sticky, indexOffset = 0) {
             x: b.x,
             y: b.y,
             width: b.width,
-            height: current.collapsed ? current.bounds?.height || 370 : b.height,
+            height: current.collapsed ? current.bounds?.height || 390 : b.height,
           },
         };
         store.saveState(state, "sticky-bounds");
@@ -172,7 +170,7 @@ function syncStickyWindowsWithState(state) {
           win.setAlwaysOnTop(Boolean(st.alwaysOnTop), "floating");
           win.setResizable(!st.collapsed);
           const b = win.getBounds();
-          const targetHeight = st.collapsed ? 58 : st.bounds?.height || 370;
+          const targetHeight = st.collapsed ? 58 : st.bounds?.height || 390;
           if (Math.abs(b.height - targetHeight) > 4) {
             win.setBounds({ x: b.x, y: b.y, width: b.width, height: targetHeight });
           }
@@ -181,7 +179,6 @@ function syncStickyWindowsWithState(state) {
     }
   });
 
-  // Kapatılmış veya silinmiş yapışkan not pencerelerini temizle
   for (const [id, win] of stickyWindows.entries()) {
     if (!activeIds.has(id)) {
       if (win && !win.isDestroyed()) win.close();
@@ -194,11 +191,11 @@ function setupTray() {
   try {
     const icon = createAppIcon();
     tray = new Tray(icon);
-    tray.setToolTip("Obsidian Görev & Sınav Planlayıcı");
+    tray.setToolTip("Obsidian Planlayıcı — Canlı Ajan Kokpiti & HUD");
     const rebuildMenu = () => {
       const menu = Menu.buildFromTemplate([
         {
-          label: "Ana Planlayıcıyı Aç",
+          label: "Ana Kokpiti Aç",
           click: () => {
             if (!mainWindow) createMainWindow();
             else {
@@ -208,10 +205,10 @@ function setupTray() {
           },
         },
         {
-          label: "Yeni Masaüstü Yapışkan Notu",
+          label: "Yeni Masaüstü Yapışkan Notu / HUD",
           click: () => {
             const state = store.getState();
-            const newSticky = {
+            state.stickies.unshift({
               id: makeId("sticky"),
               title: "📌 Yeni Yapışkan Not",
               content: "",
@@ -220,11 +217,14 @@ function setupTray() {
               alwaysOnTop: true,
               collapsed: false,
               subtasks: [],
-            };
-            state.stickies.unshift(newSticky);
+            });
             const next = store.saveState(state, "tray-new-sticky");
             broadcastState(next, "tray-new-sticky");
           },
+        },
+        {
+          label: "Takvim Dosyasını Göster (PLANNER_CALENDAR.ics)",
+          click: () => shell.showItemInFolder(CALENDAR_ICS),
         },
         {
           label: "Obsidian Klasörünü Aç (00-Planner)",
@@ -268,6 +268,14 @@ function registerIpcHandlers() {
     const idx = state.tasks.findIndex((t) => t.id === task.id);
     if (idx !== -1) state.tasks[idx] = { ...state.tasks[idx], ...task };
     else state.tasks.unshift({ ...task, id: task.id || makeId("task") });
+
+    // Eğer görev HUD'a sabitlendiyse ve daha önce gizlenmiş bir HUD kartı varsa yeniden masaüstünde aç
+    if (task.pinToHud) {
+      const targetId = idx !== -1 ? state.tasks[idx].id : state.tasks[0].id;
+      const linkedSticky = state.stickies.find((s) => s.linkedTaskId === targetId);
+      if (linkedSticky) linkedSticky.pinnedOnDesktop = true;
+    }
+
     const saved = store.saveState(state, "ui-task");
     broadcastState(saved, "ui-task");
     return saved;
@@ -276,6 +284,7 @@ function registerIpcHandlers() {
   ipcMain.handle("planner:delete-task", (_e, taskId) => {
     const state = store.getState();
     state.tasks = state.tasks.filter((t) => t.id !== taskId);
+    state.stickies = state.stickies.filter((s) => s.linkedTaskId !== taskId);
     const saved = store.saveState(state, "ui-delete-task");
     broadcastState(saved, "ui-delete-task");
     return saved;
@@ -304,13 +313,19 @@ function registerIpcHandlers() {
     const idx = state.stickies.findIndex((s) => s.id === sticky.id);
     if (idx !== -1) state.stickies[idx] = { ...state.stickies[idx], ...sticky };
     else state.stickies.unshift({ ...sticky, id: sticky.id || makeId("sticky") });
-    const saved = store.saveState(state, "ui-sticky");
+    const isLinked = Boolean(sticky.linkedTaskId || (idx !== -1 && state.stickies[idx].linkedTaskId));
+    const saved = store.saveState(state, "ui-sticky", { stickyEditedFirst: isLinked });
     broadcastState(saved, "ui-sticky");
     return saved;
   });
 
   ipcMain.handle("planner:delete-sticky", (_e, stickyId) => {
     const state = store.getState();
+    const target = state.stickies.find((s) => s.id === stickyId);
+    if (target?.linkedTaskId) {
+      const linkedTask = state.tasks.find((t) => t.id === target.linkedTaskId);
+      if (linkedTask) linkedTask.pinToHud = false;
+    }
     state.stickies = state.stickies.filter((s) => s.id !== stickyId);
     const saved = store.saveState(state, "ui-delete-sticky");
     broadcastState(saved, "ui-delete-sticky");
@@ -353,6 +368,15 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle("planner:open-calendar-ics", async () => {
+    if (fs.existsSync(CALENDAR_ICS)) {
+      shell.showItemInFolder(CALENDAR_ICS);
+    } else {
+      await shell.openPath(PLANNER_DIR);
+    }
+    return CALENDAR_ICS;
+  });
+
   ipcMain.handle("window:control", (event, action) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
@@ -389,12 +413,20 @@ app.whenReady().then(() => {
 
   if (process.argv.includes("--smoke-test")) {
     setTimeout(() => {
-      console.log("SMOKE_TEST_OK", JSON.stringify({
-        tasks: store.getState().tasks.length,
-        events: store.getState().events.length,
-        stickies: store.getState().stickies.length,
-        openStickyWindows: stickyWindows.size,
-      }));
+      const st = store.getState();
+      console.log(
+        "SMOKE_TEST_OK",
+        JSON.stringify({
+          version: st.version,
+          tasks: st.tasks.length,
+          events: st.events.length,
+          stickies: st.stickies.length,
+          scheduleHealth: st.scheduleHealth,
+          hasNextAction: Boolean(st.nextAction),
+          icsExists: fs.existsSync(CALENDAR_ICS),
+          openStickyWindows: stickyWindows.size,
+        })
+      );
       isQuitting = true;
       app.quit();
     }, 2500);

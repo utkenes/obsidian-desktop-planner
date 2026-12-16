@@ -1,4 +1,4 @@
-let appState = { tasks: [], events: [], stickies: [] };
+let appState = { tasks: [], events: [], stickies: [], scheduleHealth: {}, nextAction: null };
 let activeTab = "tasks";
 let taskFilter = "all";
 let eventFilter = "all";
@@ -6,8 +6,17 @@ let searchQuery = "";
 
 const now = new Date();
 let calYear = now.getFullYear();
-let calMonth = now.getMonth(); // 0-11
+let calMonth = now.getMonth();
 let selectedDateStr = toDateStr(now);
+
+const DRIFT_META = {
+  completed: { label: "✅ Tamamlandı", cls: "drift-completed" },
+  on_track: { label: "🟢 Takvimde", cls: "drift-ok" },
+  at_risk: { label: "🟡 Riskli", cls: "drift-warn" },
+  behind_schedule: { label: "🔴 Takvim Gerisinde", cls: "drift-bad" },
+  overdue: { label: "🔴 Süresi Geçti", cls: "drift-bad" },
+  unscheduled: { label: "⚪ Tarihsiz", cls: "drift-neutral" },
+};
 
 function toDateStr(d) {
   const y = d.getFullYear();
@@ -58,18 +67,18 @@ function flashSyncBadge(source) {
   const badge = document.getElementById("syncBadge");
   if (!badge) return;
   badge.classList.add("flash");
+  const isAgent = ["obsidian-markdown", "json-sync", "mcp-agent", "agent-checkpoint"].includes(source);
   badge.innerHTML = `<span class="sync-dot"></span> ${
-    source === "obsidian-markdown" || source === "json-sync" || source === "mcp-agent"
-      ? "Obsidian / AI Güncelledi ✓"
-      : "Obsidian'a Kaydedildi ✓"
+    isAgent ? "AI Ajan / Obsidian Güncelledi ✓" : "Obsidian & .ics Senkronlandı ✓"
   }`;
   setTimeout(() => {
     badge.classList.remove("flash");
-    badge.innerHTML = `<span class="sync-dot"></span> Obsidian Canlı Senkron`;
-  }, 1800);
+    badge.innerHTML = `<span class="sync-dot"></span> Obsidian & AI Canlı Senkron`;
+  }, 1900);
 }
 
 function renderAll() {
+  renderAnchorBanner();
   renderKPIs();
   renderTasks();
   renderEvents();
@@ -77,10 +86,60 @@ function renderAll() {
   renderStickies();
 }
 
+function renderAnchorBanner() {
+  const banner = document.getElementById("anchorBanner");
+  if (!banner) return;
+  const na = appState.nextAction;
+  if (!na) {
+    banner.innerHTML = `
+      <div class="anchor-left">
+        <span class="anchor-eyebrow">⚡ OTURUM ÇAPASI (SESSION ANCHOR)</span>
+        <div class="anchor-title">✅ Tüm aktif proje görevleri tamamlandı!</div>
+        <div class="anchor-sub">Yeni bir yol haritası veya görev ekleyerek canlı HUD takibini başlatabilirsin.</div>
+      </div>`;
+    return;
+  }
+
+  const dm = DRIFT_META[na.driftStatus] || DRIFT_META.on_track;
+  const projBadge = na.project ? `<span class="proj-chip">[${escapeHtml(na.project)}]</span>` : "";
+  const dueText = na.dueDate ? ` • ${remainingInfo(na.dueDate).text}` : "";
+  const expText =
+    na.expectedProgress !== null && na.expectedProgress !== undefined
+      ? ` (Beklenen Takvim: %${na.expectedProgress})`
+      : "";
+
+  banner.innerHTML = `
+    <div class="anchor-left">
+      <div class="anchor-top-row">
+        <span class="anchor-eyebrow">⚡ SIRADAKİ TEK ADIM (OTURUM ÇAPASI)</span>
+        <span class="badge ${dm.cls}">${dm.label}${na.driftPercent > 0 ? ` (-%${na.driftPercent} sapma)` : ""}</span>
+        ${projBadge}
+        <span class="anchor-meta">%${na.progress}${escapeHtml(expText)}${escapeHtml(dueText)}</span>
+      </div>
+      <div class="anchor-step">→ ${escapeHtml(na.nextStep)}</div>
+      <div class="anchor-sub">
+        <strong>Görev:</strong> ${escapeHtml(na.taskTitle)}
+        ${na.sessionNote ? ` &nbsp;|&nbsp; 💬 <strong>Son Oturum Notu:</strong> ${escapeHtml(na.sessionNote)}` : ""}
+      </div>
+    </div>
+    <div class="anchor-actions">
+      ${
+        na.nextSubtaskId
+          ? `<button class="btn-emerald" data-anchor-complete="${na.taskId}" data-anchor-sub="${na.nextSubtaskId}">✓ Bu Adımı Tamamla</button>`
+          : ""
+      }
+      <button class="btn-secondary" data-anchor-hud="${na.taskId}">
+        ${na.pinToHud ? "🎯 HUD Masaüstünde" : "🎯 Canlı HUD Aç"}
+      </button>
+    </div>
+  `;
+}
+
 function renderKPIs() {
   const tasks = appState.tasks || [];
   const events = appState.events || [];
   const stickies = appState.stickies || [];
+  const sh = appState.scheduleHealth || { on_track: 0, at_risk: 0, behind_schedule: 0, overdue: 0 };
 
   const totalTasks = tasks.length;
   const doneTasks = tasks.filter((t) => t.completed).length;
@@ -104,10 +163,29 @@ function renderKPIs() {
   document.getElementById("overallPctBar").style.width = `${avgPct}%`;
   document.getElementById("overallSubSummary").textContent = `${doneTasks}/${totalTasks} görev • ${doneSubs}/${totalSubs} alt görev`;
 
+  const redCount = (sh.behind_schedule || 0) + (sh.overdue || 0);
+  const warnCount = sh.at_risk || 0;
+  const okCount = sh.on_track || 0;
+
+  document.getElementById("sidebarDriftPills").innerHTML = `
+    <span class="d-pill d-ok" title="Takvimde">🟢 ${okCount}</span>
+    <span class="d-pill d-warn" title="Riskli">🟡 ${warnCount}</span>
+    <span class="d-pill d-bad" title="Takvim Gerisinde / Gecikmiş">🔴 ${redCount}</span>
+  `;
+
   document.getElementById("kpiAvgProgress").textContent = `%${avgPct}`;
   document.getElementById("kpiSubtasksDone").textContent = `${doneSubs}/${totalSubs} alt görev tamamlandı`;
-  document.getElementById("kpiOpenTasks").textContent = openTasks;
-  document.getElementById("kpiCompletedTasks").textContent = `${doneTasks} görev tamamlandı`;
+
+  if (redCount > 0) {
+    document.getElementById("kpiDriftValue").textContent = `🔴 ${redCount} Gecikme`;
+    document.getElementById("kpiDriftMeta").textContent = `${warnCount} riskli • ${okCount} takvimde`;
+  } else if (warnCount > 0) {
+    document.getElementById("kpiDriftValue").textContent = `🟡 ${warnCount} Riskli`;
+    document.getElementById("kpiDriftMeta").textContent = `${okCount} görev takvimde ilerliyor`;
+  } else {
+    document.getElementById("kpiDriftValue").textContent = `🟢 ${okCount} Takvimde`;
+    document.getElementById("kpiDriftMeta").textContent = `Takvim sapması yok`;
+  }
 
   const openDeadlines = events
     .filter((e) => !e.completed && e.type === "deadline")
@@ -145,21 +223,27 @@ function renderTasks() {
 
   if (taskFilter === "open") list = list.filter((t) => !t.completed);
   else if (taskFilter === "done") list = list.filter((t) => t.completed);
-  else if (taskFilter === "urgent") list = list.filter((t) => t.priority === "urgent" || t.priority === "high");
+  else if (taskFilter === "drift") {
+    list = list.filter((t) => ["overdue", "behind_schedule", "at_risk"].includes(t.drift?.status));
+  } else if (taskFilter === "hud") {
+    list = list.filter((t) => Boolean(t.pinToHud));
+  }
 
   if (searchQuery.trim()) {
     const q = searchQuery.toLowerCase();
     list = list.filter(
       (t) =>
         t.title.toLowerCase().includes(q) ||
+        (t.project || "").toLowerCase().includes(q) ||
         (t.category || "").toLowerCase().includes(q) ||
         (t.description || "").toLowerCase().includes(q) ||
+        (t.sessionNote || "").toLowerCase().includes(q) ||
         (t.subtasks || []).some((s) => s.title.toLowerCase().includes(q))
     );
   }
 
   if (list.length === 0) {
-    container.innerHTML = `<div class="card" style="text-align:center; color:var(--text-muted); padding:32px;">Bu filtrede görev bulunmuyor. Üstteki "+ Yeni Görev Ekle" butonuyla ekleyebilirsin.</div>`;
+    container.innerHTML = `<div class="card" style="text-align:center; color:var(--text-muted); padding:32px;">Bu filtrede görev bulunmuyor. Üstteki "+ Yeni Plan / Görev" butonuyla ekleyebilirsin.</div>`;
     return;
   }
 
@@ -176,9 +260,23 @@ function renderTasks() {
       const pri = priMap[task.priority] || priMap.medium;
       const subs = task.subtasks || [];
       const doneSubs = subs.filter((s) => s.done).length;
+      const drift = task.drift || { status: "unscheduled", expectedProgress: null, driftPercent: 0 };
+      const dm = DRIFT_META[drift.status] || DRIFT_META.unscheduled;
+
+      const projBadge = task.project ? `<span class="proj-chip">[${escapeHtml(task.project)}]</span>` : "";
       const dueBadge = task.dueDate
-        ? `<span class="badge">📅 ${escapeHtml(task.dueDate)} (${remainingInfo(task.dueDate).text})</span>`
+        ? `<span class="badge">📅 ${escapeHtml(task.startDate ? `${task.startDate} → ` : "")}${escapeHtml(
+            task.dueDate
+          )} (${remainingInfo(task.dueDate).text})</span>`
         : "";
+      const driftBadge = `<span class="badge ${dm.cls}">${dm.label}${
+        drift.driftPercent > 0 ? ` (-%${drift.driftPercent})` : ""
+      }</span>`;
+
+      const expectedMarker =
+        !task.completed && drift.expectedProgress !== null && drift.expectedProgress > 0
+          ? `<div class="expected-marker" style="left:${Math.min(99, drift.expectedProgress)}%" title="Bugün itibarıyla beklenen takvim ilerlemesi: %${drift.expectedProgress}"></div>`
+          : "";
 
       const subtasksHtml = subs
         .map(
@@ -199,17 +297,25 @@ function renderTasks() {
                <span style="font-size:11.5px; color:var(--text-muted);">Manuel İlerleme:</span>
                <input type="range" min="0" max="100" step="5" value="${pct}" data-action="slider-prog" data-task="${task.id}" style="flex:1; accent-color:#8b5cf6;" />
              </div>`
-          : `<div style="font-size:11.5px; color:var(--text-muted); margin-top:5px;">Alt görev ilerlemesi: ${doneSubs}/${subs.length} tamamlandı</div>`;
+          : `<div class="progress-submeta">
+               <span>Alt görev ilerlemesi: ${doneSubs}/${subs.length} tamamlandı</span>
+               ${
+                 drift.expectedProgress !== null && !task.completed
+                   ? `<span>Takvim hedefi: <strong>%${drift.expectedProgress}</strong></span>`
+                   : ""
+               }
+             </div>`;
 
       return `
-      <div class="task-card ${task.completed ? "done" : ""}">
+      <div class="task-card ${task.completed ? "done" : ""} border-${drift.status}">
         <div class="task-top">
           <div class="task-title-group">
             <input type="checkbox" class="chk" data-action="toggle-task" data-task="${task.id}" ${task.completed ? "checked" : ""} />
             <div>
-              <div class="task-title">${escapeHtml(task.title)}</div>
+              <div class="task-title">${projBadge} ${escapeHtml(task.title)}</div>
               ${task.description ? `<div class="task-desc">${escapeHtml(task.description)}</div>` : ""}
               <div class="badges-row">
+                ${driftBadge}
                 <span class="badge ${pri.cls}">${pri.label}</span>
                 <span class="badge">🏷️ ${escapeHtml(task.category || "Genel")}</span>
                 ${dueBadge}
@@ -217,15 +323,25 @@ function renderTasks() {
             </div>
           </div>
           <div class="task-actions">
-            <button class="icon-btn" data-action="pin-task-sticky" data-task="${task.id}" title="Bu görevi masaüstüne yapışkan not olarak sabitle">📌 Masaüstüne Sabitle</button>
+            <button class="icon-btn ${task.pinToHud ? "hud-active-btn" : ""}" data-action="toggle-hud" data-task="${task.id}" title="Bu görevi Canlı Masaüstü HUD penceresine bağla / ayır">
+              ${task.pinToHud ? "🎯 Canlı HUD Aktif" : "🎯 HUD'a Bağla"}
+            </button>
             <button class="icon-btn" data-action="edit-task" data-task="${task.id}" title="Düzenle">✎</button>
             <button class="icon-btn icon-btn-danger" data-action="del-task" data-task="${task.id}" title="Sil">🗑</button>
           </div>
         </div>
 
+        <div class="session-note-row">
+          <span class="session-icon">💬</span>
+          <input type="text" class="session-inline-input" data-session-input="${task.id}" value="${escapeHtml(
+            task.sessionNote || ""
+          )}" placeholder="Oturum çapası / Nerede kaldık notu ekle (AI ajanlar yeni oturumda burayı okur)..." />
+        </div>
+
         <div class="progress-row">
           <div class="progress-track">
-            <div class="progress-fill" style="width: ${pct}%"></div>
+            <div class="progress-fill fill-${drift.status}" style="width: ${pct}%"></div>
+            ${expectedMarker}
           </div>
           <div class="progress-pct">%${pct}</div>
         </div>
@@ -234,7 +350,7 @@ function renderTasks() {
         <div class="subtasks-box">
           ${subtasksHtml}
           <div class="subtask-add-row">
-            <input type="text" placeholder="+ Yeni alt görev ekle ve Enter'a bas..." data-sub-input="${task.id}" />
+            <input type="text" placeholder="+ Yeni adım / alt görev ekle ve Enter'a bas..." data-sub-input="${task.id}" />
             <button class="btn-secondary" data-action="add-sub" data-task="${task.id}">+ Ekle</button>
           </div>
         </div>
@@ -301,7 +417,7 @@ function renderCalendar() {
   document.getElementById("calMonthTitle").textContent = `${monthNames[calMonth]} ${calYear}`;
 
   const firstDay = new Date(calYear, calMonth, 1);
-  let startOffset = firstDay.getDay() - 1; // Pazartesi=0
+  let startOffset = firstDay.getDay() - 1;
   if (startOffset < 0) startOffset = 6;
 
   const startDate = new Date(calYear, calMonth, 1 - startOffset);
@@ -352,8 +468,8 @@ function getItemsForDate(dStr) {
     if (t.dueDate === dStr) {
       items.push({
         kind: "task",
-        label: `✅ ${t.title} (%${computeProgress(t)})`,
-        sub: t.category || "Görev",
+        label: `🎯 ${t.title} (%${computeProgress(t)})`,
+        sub: `${t.project ? `[${t.project}] ` : ""}${t.category || "Görev"}`,
         chipClass: "chip-task",
       });
     }
@@ -384,7 +500,7 @@ function renderStickies() {
   const grid = document.getElementById("stickiesGrid");
   const stickies = appState.stickies || [];
   if (stickies.length === 0) {
-    grid.innerHTML = `<div class="card" style="color:var(--text-muted);">Henüz yapışkan not yok. "+ Yeni Yapışkan Not Oluştur" ile masaüstüne sabitleyebilirsin.</div>`;
+    grid.innerHTML = `<div class="card" style="color:var(--text-muted);">Henüz açık HUD veya yapışkan not yok. Görev kartlarındaki "🎯 HUD'a Bağla" butonuyla canlı proje HUD'u açabilirsin.</div>`;
     return;
   }
 
@@ -400,6 +516,7 @@ function renderStickies() {
     .map((st) => {
       const pct = computeProgress(st);
       const subs = st.subtasks || [];
+      const isHud = Boolean(st.linkedTaskId);
       const dots = colors
         .map(
           (c) =>
@@ -424,10 +541,11 @@ function renderStickies() {
       <div class="sticky-manage-card theme-${st.color || "amber"}">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <input type="text" value="${escapeHtml(st.title)}" data-sticky-title="${st.id}" style="font-weight:700; flex:1;" />
-          <button class="icon-btn icon-btn-danger" data-action="sticky-delete" data-id="${st.id}" title="Notu Sil">🗑</button>
+          ${isHud ? `<span class="hud-live-tag">CANLI HUD</span>` : ""}
+          <button class="icon-btn icon-btn-danger" data-action="sticky-delete" data-id="${st.id}" title="Notu / HUD Bağlantısını Sil">🗑</button>
         </div>
 
-        <textarea rows="2" placeholder="Yapışkan not metni..." data-sticky-content="${st.id}">${escapeHtml(st.content)}</textarea>
+        <textarea rows="2" placeholder="Yapışkan not / HUD özeti..." data-sticky-content="${st.id}">${escapeHtml(st.content)}</textarea>
 
         <div class="progress-row" style="margin-top:4px;">
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
@@ -457,7 +575,6 @@ function renderStickies() {
     .join("");
 }
 
-// Olay Dinleyicileri
 document.addEventListener("DOMContentLoaded", async () => {
   appState = await window.plannerAPI.getState();
   renderAll();
@@ -468,12 +585,34 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderAll();
   });
 
-  // Pencere Kontrolleri
   document.querySelectorAll("[data-win]").forEach((btn) => {
     btn.addEventListener("click", () => window.plannerAPI.windowControl(btn.dataset.win));
   });
   document.getElementById("btnQuitAll").addEventListener("click", () => window.plannerAPI.windowControl("quit-all"));
   document.getElementById("btnOpenObsidian").addEventListener("click", () => window.plannerAPI.openObsidianFolder());
+  document.getElementById("btnOpenIcs").addEventListener("click", () => window.plannerAPI.openCalendarIcs());
+  document.getElementById("btnExportIcsTab").addEventListener("click", () => window.plannerAPI.openCalendarIcs());
+
+  // Oturum Çapası Kokpit Butonları
+  document.getElementById("anchorBanner").addEventListener("click", async (e) => {
+    const completeBtn = e.target.closest("[data-anchor-complete]");
+    if (completeBtn) {
+      const task = appState.tasks.find((t) => t.id === completeBtn.dataset.anchorComplete);
+      if (task) {
+        const subId = completeBtn.dataset.anchorSub;
+        const updatedSubs = (task.subtasks || []).map((s) => (s.id === subId ? { ...s, done: true } : s));
+        await window.plannerAPI.upsertTask({ ...task, subtasks: updatedSubs });
+      }
+      return;
+    }
+    const hudBtn = e.target.closest("[data-anchor-hud]");
+    if (hudBtn) {
+      const task = appState.tasks.find((t) => t.id === hudBtn.dataset.anchorHud);
+      if (task) {
+        await window.plannerAPI.upsertTask({ ...task, pinToHud: true });
+      }
+    }
+  });
 
   // Sekme Geçişi
   document.querySelectorAll(".nav-item").forEach((btn) => {
@@ -484,7 +623,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Hızlı Yapışkan Not Oluştur
   const createNewSticky = async () => {
     await window.plannerAPI.upsertSticky({
       title: "📌 Yeni Masaüstü Notu",
@@ -504,6 +642,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnToggleTaskForm").addEventListener("click", () => {
     document.getElementById("taskEditId").value = "";
     taskForm.reset();
+    document.getElementById("taskStartDate").value = toDateStr(new Date());
     taskForm.classList.toggle("hidden");
   });
   document.getElementById("btnCancelTaskForm").addEventListener("click", () => taskForm.classList.add("hidden"));
@@ -516,10 +655,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       ...(existing || {}),
       id: editId || undefined,
       title: document.getElementById("taskTitle").value.trim(),
+      project: document.getElementById("taskProject").value.trim(),
       category: document.getElementById("taskCategory").value.trim() || "Genel",
       priority: document.getElementById("taskPriority").value,
+      startDate: document.getElementById("taskStartDate").value || toDateStr(new Date()),
       dueDate: document.getElementById("taskDueDate").value,
+      pinToHud: document.getElementById("taskPinToHud").checked,
       description: document.getElementById("taskDescription").value.trim(),
+      sessionNote: document.getElementById("taskSessionNote").value.trim(),
     });
     taskForm.reset();
     taskForm.classList.add("hidden");
@@ -577,22 +720,23 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (action === "edit-task") {
       document.getElementById("taskEditId").value = task.id;
       document.getElementById("taskTitle").value = task.title;
+      document.getElementById("taskProject").value = task.project || "";
       document.getElementById("taskCategory").value = task.category || "";
       document.getElementById("taskPriority").value = task.priority || "medium";
+      document.getElementById("taskStartDate").value = task.startDate || "";
       document.getElementById("taskDueDate").value = task.dueDate || "";
+      document.getElementById("taskPinToHud").checked = Boolean(task.pinToHud);
       document.getElementById("taskDescription").value = task.description || "";
+      document.getElementById("taskSessionNote").value = task.sessionNote || "";
       taskForm.classList.remove("hidden");
       taskForm.scrollIntoView({ behavior: "smooth" });
-    } else if (action === "pin-task-sticky") {
-      await window.plannerAPI.upsertSticky({
-        title: `📌 ${task.title}`,
-        content: task.description || (task.dueDate ? `Son Tarih: ${task.dueDate}` : ""),
-        color: task.priority === "urgent" ? "rose" : "amber",
-        pinnedOnDesktop: true,
-        alwaysOnTop: true,
-        collapsed: false,
-        subtasks: (task.subtasks || []).map((s) => ({ title: s.title, done: s.done })),
-      });
+    } else if (action === "toggle-hud") {
+      const nextHud = !task.pinToHud;
+      if (!nextHud) {
+        const linked = (appState.stickies || []).find((s) => s.linkedTaskId === task.id);
+        if (linked) await window.plannerAPI.closeStickyWindow(linked.id);
+      }
+      await window.plannerAPI.upsertTask({ ...task, pinToHud: nextHud });
     }
   });
 
@@ -603,6 +747,11 @@ document.addEventListener("DOMContentLoaded", async () => {
       if (task) {
         const val = Number(el.value);
         await window.plannerAPI.upsertTask({ ...task, manualProgress: val, completed: val === 100 });
+      }
+    } else if (el.dataset.sessionInput) {
+      const task = appState.tasks.find((t) => t.id === el.dataset.sessionInput);
+      if (task) {
+        await window.plannerAPI.upsertTask({ ...task, sessionNote: el.value.trim() });
       }
     }
   });
@@ -617,6 +766,8 @@ document.addEventListener("DOMContentLoaded", async () => {
         e.target.value = "";
         await window.plannerAPI.upsertTask({ ...task, subtasks: updatedSubs });
       }
+    } else if (e.key === "Enter" && e.target.dataset.sessionInput) {
+      e.target.blur();
     }
   });
 
@@ -681,7 +832,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
   });
 
-  // Takvim Kontrolleri
+  // Takvim
   document.getElementById("calPrev").addEventListener("click", () => {
     calMonth--;
     if (calMonth < 0) { calMonth = 11; calYear--; }
@@ -713,7 +864,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("eventTitle").focus();
   });
 
-  // Yapışkan Notlar Sekmesi Olayları
+  // HUD & Yapışkan Notlar Sekmesi
   const stickiesGrid = document.getElementById("stickiesGrid");
   stickiesGrid.addEventListener("click", async (e) => {
     const el = e.target.closest("[data-action]");

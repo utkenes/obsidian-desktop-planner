@@ -5,10 +5,18 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const { PlannerStore, makeId, computeProgress, PLANNER_DIR } = require(path.join(__dirname, "..", "src", "main", "store.js"));
+const {
+  PlannerStore,
+  makeId,
+  computeProgress,
+  computeTaskDrift,
+  pickNextAction,
+  PLANNER_DIR,
+  CALENDAR_ICS,
+} = require(path.join(__dirname, "..", "src", "main", "store.js"));
 
 const SERVER_NAME = "obsidian-planner";
-const SERVER_VERSION = "1.0.0";
+const SERVER_VERSION = "2.0.0";
 const store = new PlannerStore();
 
 function respond(id, result) {
@@ -31,29 +39,35 @@ const tools = [
   {
     name: "planner_get_overview",
     description:
-      "Read the full state of the Desktop Obsidian Planner: completed vs remaining tasks/subtasks, progress percentages, upcoming exam weeks, project deadlines, and desktop sticky notes.",
+      "Read the full state of the Desktop Obsidian Planner & Live Agent Cockpit: schedule drift health, Next Single Action (session anchor), tasks/subtasks, deadlines, sticky HUD widgets, and .ics calendar path.",
     inputSchema: {
       type: "object",
       properties: {
-        filter: { type: "string", enum: ["all", "open_only", "completed_only"], default: "all" },
+        filter: { type: "string", enum: ["all", "open_only", "completed_only", "drift_only"], default: "all" },
+        project: { type: "string", description: "Optional project slug filter" },
       },
       additionalProperties: false,
     },
   },
   {
     name: "planner_upsert_task",
-    description: "Create or update a task (including subtasks and progress percentage) in the Desktop Planner & Obsidian vault.",
+    description:
+      "Create or update a task/roadmap in the Desktop Planner & Obsidian vault, including project context, Schedule Drift window (startDate -> dueDate), sessionNote checkpoint, and Live Desktop HUD pinning (pinToHud).",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string" },
         title: { type: "string" },
         description: { type: "string" },
+        project: { type: "string", description: "Project slug or repository name" },
         category: { type: "string" },
         priority: { type: "string", enum: ["urgent", "high", "medium", "low"] },
+        startDate: { type: "string", description: "YYYY-MM-DD" },
         dueDate: { type: "string", description: "YYYY-MM-DD" },
         completed: { type: "boolean" },
         manualProgress: { type: "integer", minimum: 0, maximum: 100 },
+        sessionNote: { type: "string", description: "Session checkpoint summary for next agent turn" },
+        pinToHud: { type: "boolean", description: "Mirror task to floating Desktop HUD sticky widget" },
         subtasks: {
           type: "array",
           items: {
@@ -72,8 +86,26 @@ const tools = [
     },
   },
   {
+    name: "planner_session_checkpoint",
+    description:
+      "One-call AI agent/commit checkpoint: mark the completed step (by name or completeNextStep=true), write a session handoff note, auto-update the live Desktop HUD progress bar & drift color, and return the next action.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        project: { type: "string" },
+        completedSubtask: { type: "string", description: "Subtask ID or substring of completed subtask title" },
+        completeNextStep: { type: "boolean", description: "Automatically mark the first open subtask as done" },
+        sessionNote: { type: "string", description: "Where we left off and what comes next" },
+        manualProgress: { type: "integer", minimum: 0, maximum: 100 },
+        pinToHud: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: "planner_manage_subtask",
-    description: "Add, complete/uncomplete, or remove a subtask inside a task and recalculate progress percentage.",
+    description: "Add, complete/uncomplete, or remove a subtask inside a task and recalculate progress & drift.",
     inputSchema: {
       type: "object",
       properties: {
@@ -109,7 +141,7 @@ const tools = [
   },
   {
     name: "planner_upsert_sticky",
-    description: "Create or update a floating Windows Desktop Sticky Note widget with subtasks and progress %.",
+    description: "Create or update a floating Windows Desktop Sticky Note / HUD widget.",
     inputSchema: {
       type: "object",
       properties: {
@@ -120,6 +152,7 @@ const tools = [
         pinnedOnDesktop: { type: "boolean" },
         alwaysOnTop: { type: "boolean" },
         manualProgress: { type: "integer", minimum: 0, maximum: 100 },
+        linkedTaskId: { type: "string" },
         subtasks: {
           type: "array",
           items: {
@@ -138,6 +171,15 @@ const tools = [
     },
   },
   {
+    name: "planner_export_calendar",
+    description: "Refresh and return the RFC 5545 PLANNER_CALENDAR.ics file path for mobile/desktop calendar sync.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
     name: "planner_delete_item",
     description: "Delete a task, exam/deadline event, or sticky note by kind and id.",
     inputSchema: {
@@ -152,13 +194,67 @@ const tools = [
   },
 ];
 
+function executeCheckpoint(args = {}) {
+  const state = store.getState();
+  let task = null;
+  if (args.taskId) {
+    task = state.tasks.find((t) => t.id === args.taskId);
+  } else if (args.project) {
+    task = state.tasks.find((t) => !t.completed && (t.project || "").toLowerCase() === args.project.toLowerCase());
+  }
+  if (!task) {
+    const next = pickNextAction(state);
+    if (next) task = state.tasks.find((t) => t.id === next.taskId);
+  }
+  if (!task) return { error: "No matching active task found for checkpoint." };
+
+  let completedStepTitle = null;
+  if (args.completedSubtask) {
+    const q = args.completedSubtask.toLowerCase();
+    const sub = (task.subtasks || []).find((s) => s.id === args.completedSubtask || s.title.toLowerCase().includes(q));
+    if (sub) {
+      sub.done = true;
+      completedStepTitle = sub.title;
+    }
+  } else if (args.completeNextStep) {
+    const sub = (task.subtasks || []).find((s) => !s.done);
+    if (sub) {
+      sub.done = true;
+      completedStepTitle = sub.title;
+    }
+  }
+
+  if (args.sessionNote !== undefined) task.sessionNote = String(args.sessionNote).trim();
+  if (args.manualProgress !== undefined) {
+    task.manualProgress = Number(args.manualProgress);
+    if (task.subtasks.length === 0) task.completed = task.manualProgress >= 100;
+  }
+  if (args.pinToHud !== undefined) task.pinToHud = Boolean(args.pinToHud);
+
+  const saved = store.saveState(state, "agent-checkpoint");
+  const updatedTask = saved.tasks.find((t) => t.id === task.id);
+  return {
+    status: "checkpoint_saved",
+    completedStep: completedStepTitle,
+    task: updatedTask,
+    nextAction: saved.nextAction,
+    calendarIcsPath: CALENDAR_ICS,
+  };
+}
+
 function callTool(name, args = {}) {
   try {
     if (name === "planner_get_overview") {
       const state = store.getState();
       let tasks = state.tasks;
+      if (args.project) {
+        tasks = tasks.filter((t) => (t.project || "").toLowerCase() === args.project.toLowerCase());
+      }
       if (args.filter === "open_only") tasks = tasks.filter((t) => !t.completed);
       else if (args.filter === "completed_only") tasks = tasks.filter((t) => t.completed);
+      else if (args.filter === "drift_only") {
+        tasks = tasks.filter((t) => ["overdue", "behind_schedule", "at_risk"].includes(t.drift?.status));
+      }
 
       const total = state.tasks.length;
       const done = state.tasks.filter((t) => t.completed).length;
@@ -166,7 +262,10 @@ function callTool(name, args = {}) {
 
       return ok({
         obsidianFolder: PLANNER_DIR,
+        calendarIcsPath: CALENDAR_ICS,
         updatedAt: state.updatedAt,
+        scheduleHealth: state.scheduleHealth,
+        nextAction: pickNextAction(state, undefined, args.project || ""),
         summary: {
           totalTasks: total,
           completedTasks: done,
@@ -189,7 +288,17 @@ function callTool(name, args = {}) {
       if (idx !== -1) state.tasks[idx] = { ...state.tasks[idx], ...args, id: state.tasks[idx].id };
       else state.tasks.unshift({ ...args, id: args.id || makeId("task") });
       const saved = store.saveState(state, "mcp-agent");
-      return ok({ status: "saved", task: saved.tasks.find((t) => t.title === args.title || t.id === args.id) });
+      return ok({
+        status: "saved",
+        task: saved.tasks.find((t) => t.title === args.title || t.id === args.id),
+        nextAction: saved.nextAction,
+      });
+    }
+
+    if (name === "planner_session_checkpoint") {
+      const res = executeCheckpoint(args);
+      if (res.error) return errRes(res.error);
+      return ok(res);
     }
 
     if (name === "planner_manage_subtask") {
@@ -220,7 +329,7 @@ function callTool(name, args = {}) {
 
       const saved = store.saveState(state, "mcp-agent");
       const updated = saved.tasks.find((t) => t.id === args.taskId);
-      return ok({ status: "updated", progress: updated?.progress, task: updated });
+      return ok({ status: "updated", progress: updated?.progress, drift: updated?.drift, task: updated });
     }
 
     if (name === "planner_upsert_event") {
@@ -231,7 +340,7 @@ function callTool(name, args = {}) {
       if (idx !== -1) state.events[idx] = { ...state.events[idx], ...args, id: state.events[idx].id };
       else state.events.push({ ...args, id: args.id || makeId("evt") });
       const saved = store.saveState(state, "mcp-agent");
-      return ok({ status: "saved", eventsCount: saved.events.length });
+      return ok({ status: "saved", eventsCount: saved.events.length, calendarIcsPath: CALENDAR_ICS });
     }
 
     if (name === "planner_upsert_sticky") {
@@ -249,15 +358,32 @@ function callTool(name, args = {}) {
           id: args.id || makeId("sticky"),
         });
       }
-      const saved = store.saveState(state, "mcp-agent");
+      const isLinked = Boolean(args.linkedTaskId || (idx !== -1 && state.stickies[idx].linkedTaskId));
+      const saved = store.saveState(state, "mcp-agent", { stickyEditedFirst: isLinked });
       return ok({ status: "saved", stickiesCount: saved.stickies.length });
+    }
+
+    if (name === "planner_export_calendar") {
+      const state = store.getState();
+      const saved = store.saveState(state, "calendar-export");
+      return ok({
+        status: "exported",
+        calendarIcsPath: CALENDAR_ICS,
+        exportedEvents: saved.events.filter((e) => !e.completed).length,
+        exportedDueTasks: saved.tasks.filter((t) => !t.completed && t.dueDate).length,
+      });
     }
 
     if (name === "planner_delete_item") {
       const state = store.getState();
-      if (args.kind === "task") state.tasks = state.tasks.filter((t) => t.id !== args.id);
-      else if (args.kind === "event") state.events = state.events.filter((e) => e.id !== args.id);
-      else if (args.kind === "sticky") state.stickies = state.stickies.filter((s) => s.id !== args.id);
+      if (args.kind === "task") {
+        state.tasks = state.tasks.filter((t) => t.id !== args.id);
+        state.stickies = state.stickies.filter((s) => s.linkedTaskId !== args.id);
+      } else if (args.kind === "event") {
+        state.events = state.events.filter((e) => e.id !== args.id);
+      } else if (args.kind === "sticky") {
+        state.stickies = state.stickies.filter((s) => s.id !== args.id);
+      }
       store.saveState(state, "mcp-agent");
       return ok({ status: "deleted", kind: args.kind, id: args.id });
     }
@@ -266,6 +392,39 @@ function callTool(name, args = {}) {
   } catch (e) {
     return errRes(e instanceof Error ? e.message : String(e));
   }
+}
+
+// Console / Git-Hook CLI Mode (`node mcp/obsidian-planner-mcp.mjs status | checkpoint ...`)
+const cliArgs = process.argv.slice(2);
+if (cliArgs.length > 0 && ["status", "checkpoint"].includes(cliArgs[0])) {
+  const cmd = cliArgs[0];
+  const flags = {};
+  for (let i = 1; i < cliArgs.length; i++) {
+    const a = cliArgs[i];
+    if (a === "--complete-next") flags.completeNextStep = true;
+    else if (a === "--pin-hud") flags.pinToHud = true;
+    else if (a.startsWith("--") && cliArgs[i + 1] && !cliArgs[i + 1].startsWith("--")) {
+      flags[a.slice(2)] = cliArgs[++i];
+    }
+  }
+  if (cmd === "status") {
+    const st = store.getState();
+    process.stdout.write(
+      JSON.stringify({ scheduleHealth: st.scheduleHealth, nextAction: st.nextAction, calendarIcsPath: CALENDAR_ICS }, null, 2) + "\n"
+    );
+  } else if (cmd === "checkpoint") {
+    const res = executeCheckpoint({
+      taskId: flags.task,
+      project: flags.project,
+      completedSubtask: flags.step,
+      completeNextStep: Boolean(flags.completeNextStep),
+      sessionNote: flags.note,
+      pinToHud: flags.pinToHud,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+    if (res.error) process.exitCode = 1;
+  }
+  process.exit();
 }
 
 function handleRequest(message) {

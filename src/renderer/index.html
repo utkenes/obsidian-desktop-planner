@@ -3,35 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Obsidian Görev & Sınav Planlayıcı</title>
+  <title>Obsidian Planlayıcı — Canlı Ajan Kokpiti & Masaüstü HUD</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <!-- Özel Windows Başlık Çubuğu -->
   <header class="titlebar">
     <div class="titlebar-drag">
       <div class="brand-gem"></div>
-      <span class="brand-title">Obsidian Planlayıcı</span>
-      <span id="syncBadge" class="sync-badge" title="D:\ai-studio\memory\vault\00-Planner ile çift yönlü canlı senkronize">
-        <span class="sync-dot"></span> Obsidian Canlı Senkron
+      <span class="brand-title">Obsidian Planlayıcı <span class="ver-chip">v2.0 HUD</span></span>
+      <span id="syncBadge" class="sync-badge" title="00-Planner ile çift yönlü canlı senkronize">
+        <span class="sync-dot"></span> Obsidian & AI Canlı Senkron
       </span>
     </div>
     <div class="titlebar-actions">
-      <button id="btnNewStickyQuick" class="tb-pill" title="Masaüstüne yeni yapışkan not aç">📌 + Yapışkan Not</button>
+      <button id="btnOpenIcs" class="tb-pill" title="PLANNER_CALENDAR.ics telefon/PC takvim dosyasını göster">📅 .ics Takvim</button>
+      <button id="btnNewStickyQuick" class="tb-pill" title="Masaüstüne yeni yapışkan not / HUD aç">📌 + Yapışkan Not</button>
       <button id="btnOpenObsidian" class="tb-pill tb-pill-purple" title="Obsidian kasasında aç">💎 Obsidian'da Aç</button>
       <button class="win-btn" data-win="minimize" title="Küçült">─</button>
       <button class="win-btn" data-win="maximize" title="Ekranı Kapla">☐</button>
-      <button class="win-btn win-close" data-win="close" title="Kapat (Yapışkan not açıksa tepsiye küçülür)">✕</button>
+      <button class="win-btn win-close" data-win="close" title="Kapat (HUD açıksa sistem tepsisine küçülür)">✕</button>
     </div>
   </header>
 
   <div class="app-shell">
-    <!-- Sol Yan Menü -->
     <aside class="sidebar">
       <nav class="nav-menu">
         <button class="nav-item active" data-tab="tasks">
-          <span class="nav-icon">✅</span>
-          <span>Görevler & İlerleme</span>
+          <span class="nav-icon">🎯</span>
+          <span>Kokpit & Görevler</span>
           <span id="navCountTasks" class="nav-badge">0</span>
         </button>
         <button class="nav-item" data-tab="deadlines">
@@ -45,20 +44,25 @@
         </button>
         <button class="nav-item" data-tab="stickies">
           <span class="nav-icon">📌</span>
-          <span>Yapışkan Notlar</span>
+          <span>Masaüstü HUD</span>
           <span id="navCountStickies" class="nav-badge">0</span>
         </button>
       </nav>
 
       <div class="sidebar-card">
         <div class="sidebar-card-header">
-          <span>Genel Görev İlerlemesi</span>
+          <span>Genel İlerleme</span>
           <strong id="overallPctText">%0</strong>
         </div>
         <div class="progress-track">
           <div id="overallPctBar" class="progress-fill" style="width: 0%"></div>
         </div>
         <div id="overallSubSummary" class="sidebar-subtext">0/0 görev tamamlandı</div>
+        <div id="sidebarDriftPills" class="drift-mini-bar">
+          <span class="d-pill d-ok">🟢 0</span>
+          <span class="d-pill d-warn">🟡 0</span>
+          <span class="d-pill d-bad">🔴 0</span>
+        </div>
       </div>
 
       <div class="sidebar-card urgent-box">
@@ -67,14 +71,15 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="vault-path" title="D:\ai-studio\memory\vault\00-Planner">📁 studio / 00-Planner</div>
-        <button id="btnQuitAll" class="btn-ghost-danger" title="Tüm yapışkan notlarla birlikte uygulamadan tamamen çık">Tamamen Çık</button>
+        <div class="vault-path" title="00-Planner">📁 00-Planner • .ics aktif</div>
+        <button id="btnQuitAll" class="btn-ghost-danger" title="Tüm HUD pencereleriyle birlikte tamamen çık">Tamamen Çık</button>
       </div>
     </aside>
 
-    <!-- Ana İçerik Alanı -->
     <main class="main-content">
-      <!-- Üst KPI Kartları -->
+      <!-- CANLI OTURUM ÇAPASI & DRIFT GUARD KOKPİT BANNER -->
+      <section id="anchorBanner" class="anchor-cockpit"></section>
+
       <section class="kpi-grid">
         <div class="kpi-card">
           <div class="kpi-label">Ortalama İlerleme</div>
@@ -82,9 +87,9 @@
           <div id="kpiSubtasksDone" class="kpi-meta">0/0 alt görev bitti</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Aktif Yapılacak İşler</div>
-          <div id="kpiOpenTasks" class="kpi-value">0</div>
-          <div id="kpiCompletedTasks" class="kpi-meta">0 tamamlandı</div>
+          <div class="kpi-label">Takvim Sapma Bekçisi</div>
+          <div id="kpiDriftValue" class="kpi-value">🟢 0</div>
+          <div id="kpiDriftMeta" class="kpi-meta">Tüm planlar takvimde</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Yaklaşan Proje Teslimi</div>
@@ -98,27 +103,30 @@
         </div>
       </section>
 
-      <!-- SEKME 1: GÖREVLER & ALT GÖREVLER -->
+      <!-- SEKME 1: KOKPİT & GÖREVLER -->
       <section id="tab-tasks" class="tab-panel active">
         <div class="panel-header">
           <div>
-            <h2>Yapılacak Görevler & Alt Görev İlerlemesi</h2>
-            <p class="panel-sub">Alt görev ekledikçe/işaretledikçe görev ilerleme yüzdesi otomatik hesaplanır ve Obsidian'a yazılır.</p>
+            <h2>Proje Planları, Drift Guard & Alt Görevler</h2>
+            <p class="panel-sub">Takvim penceresine (`Başlangıç → Son Tarih`) göre beklenen ilerleme ile gerçek ilerleme karşılaştırılır; HUD'a bağlı görevler masaüstünde canlı güncellenir.</p>
           </div>
-          <button id="btnToggleTaskForm" class="btn-primary">+ Yeni Görev Ekle</button>
+          <button id="btnToggleTaskForm" class="btn-primary">+ Yeni Plan / Görev</button>
         </div>
 
-        <!-- Yeni / Düzenle Görev Formu -->
         <form id="taskForm" class="card form-card hidden">
           <input type="hidden" id="taskEditId" />
           <div class="form-row">
             <div class="form-group flex-2">
-              <label>Görev Başlığı *</label>
-              <input type="text" id="taskTitle" placeholder="Örn: BİL4023 Makine Öğrenmesi Raporu" required />
+              <label>Görev / Proje Başlığı *</label>
+              <input type="text" id="taskTitle" placeholder="Örn: BİL4023 Makine Öğrenmesi Raporu veya v2.0 Sprint" required />
+            </div>
+            <div class="form-group">
+              <label>Proje Kodu (Slug)</label>
+              <input type="text" id="taskProject" placeholder="Örn: bil4023-ml, autogit" />
             </div>
             <div class="form-group">
               <label>Kategori</label>
-              <input type="text" id="taskCategory" list="categoryList" placeholder="Proje / Ders / Yazılım" value="Ders & Proje" />
+              <input type="text" id="taskCategory" list="categoryList" placeholder="Proje / Ders / Yazılım" value="Yazılım" />
               <datalist id="categoryList">
                 <option value="Proje Teslimi"></option>
                 <option value="Sınav Hazırlığı"></option>
@@ -127,6 +135,8 @@
                 <option value="Kişisel"></option>
               </datalist>
             </div>
+          </div>
+          <div class="form-row">
             <div class="form-group">
               <label>Öncelik</label>
               <select id="taskPriority">
@@ -137,29 +147,46 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Son Tarih</label>
+              <label>Başlangıç Tarihi (Drift için)</label>
+              <input type="date" id="taskStartDate" />
+            </div>
+            <div class="form-group">
+              <label>Son Teslim Tarihi</label>
               <input type="date" id="taskDueDate" />
             </div>
+            <div class="form-group hud-toggle-group">
+              <label>Fiziksel Masaüstü HUD</label>
+              <label class="hud-check-label">
+                <input type="checkbox" id="taskPinToHud" />
+                <span>🎯 Canlı HUD Olarak Sabitle</span>
+              </label>
+            </div>
           </div>
-          <div class="form-group">
-            <label>Açıklama / Notlar</label>
-            <input type="text" id="taskDescription" placeholder="Kısa açıklama veya teslim kriterleri..." />
+          <div class="form-row">
+            <div class="form-group">
+              <label>Açıklama / Teslim Kriterleri</label>
+              <input type="text" id="taskDescription" placeholder="Kısa açıklama veya teslim kriterleri..." />
+            </div>
+            <div class="form-group">
+              <label>💬 Oturum Çapası (Nerede Kaldık / Sıradaki Not)</label>
+              <input type="text" id="taskSessionNote" placeholder="Örn: Veri ön işleme bitti, sırada ROC eğrileri var..." />
+            </div>
           </div>
           <div class="form-actions">
             <button type="button" id="btnCancelTaskForm" class="btn-secondary">İptal</button>
-            <button type="submit" class="btn-primary">Görevi Kaydet</button>
+            <button type="submit" class="btn-primary">Planı Kaydet</button>
           </div>
         </form>
 
-        <!-- Filtre Çubuğu -->
         <div class="filter-bar">
           <div class="filter-pills">
             <button class="pill active" data-filter="all">Tümü</button>
             <button class="pill" data-filter="open">Yapılacaklar</button>
+            <button class="pill" data-filter="drift">🔴 Riskli & Gecikenler</button>
+            <button class="pill" data-filter="hud">🎯 Canlı HUD Bağlı</button>
             <button class="pill" data-filter="done">Tamamlananlar</button>
-            <button class="pill" data-filter="urgent">Acil & Yüksek</button>
           </div>
-          <input type="search" id="taskSearch" class="search-input" placeholder="Görev veya alt görev ara..." />
+          <input type="search" id="taskSearch" class="search-input" placeholder="Görev, proje kodu veya alt görev ara..." />
         </div>
 
         <div id="tasksContainer" class="cards-stack"></div>
@@ -170,7 +197,7 @@
         <div class="panel-header">
           <div>
             <h2>Sınav Haftası & Yaklaşan Proje Teslimleri</h2>
-            <p class="panel-sub">Vize/final sınav haftalarını ve ödev/proje son teslim tarihlerini geri sayımla takip et.</p>
+            <p class="panel-sub">Tüm teslimler ve sınav haftaları geri sayımla izlenir ve otomatik olarak `PLANNER_CALENDAR.ics` takvim dosyasına aktarılır.</p>
           </div>
           <button id="btnToggleEventForm" class="btn-primary">+ Sınav / Teslim Ekle</button>
         </div>
@@ -210,8 +237,8 @@
             </div>
           </div>
           <div class="form-group">
-            <label>Kritik Notlar (Sınav kapsamı, teslim yeri vb.)</label>
-            <input type="text" id="eventNotes" placeholder="Örn: Google Classroom üzerinden teslim, 250 kelime özet sorusu..." />
+            <label>Kritik Notlar</label>
+            <input type="text" id="eventNotes" placeholder="Örn: Google Classroom teslimi, 250 kelime özet sorusu..." />
           </div>
           <div class="form-actions">
             <button type="button" id="btnCancelEventForm" class="btn-secondary">İptal</button>
@@ -252,18 +279,19 @@
             <p class="panel-sub" style="margin-bottom: 12px;">Bu gündeki görevler, proje teslimleri ve sınavlar:</p>
             <div id="selectedDayItems" class="day-items-list"></div>
             <button id="btnAddEventOnDay" class="btn-primary" style="width: 100%; margin-top: 14px;">+ Bu Güne Sınav / Teslim Ekle</button>
+            <button id="btnExportIcsTab" class="btn-secondary" style="width: 100%; margin-top: 8px;">📅 PLANNER_CALENDAR.ics Dosyasını Göster</button>
           </div>
         </div>
       </section>
 
-      <!-- SEKME 4: MASAÜSTÜ YAPIŞKAN NOTLAR -->
+      <!-- SEKME 4: MASAÜSTÜ HUD & YAPIŞKAN NOTLAR -->
       <section id="tab-stickies" class="tab-panel">
         <div class="panel-header">
           <div>
-            <h2>Masaüstü Yapışkan Notlar (Floating Widgets)</h2>
-            <p class="panel-sub">Masaüstünde bağımsız pencere olarak duran, alt görev ve ilerleme yüzdesi içeren yapışkan kartlar.</p>
+            <h2>Canlı Masaüstü HUD & Yapışkan Notlar</h2>
+            <p class="panel-sub">Görevlere bağlı HUD widget'ları takvim sapmasına göre otomatik renk değiştirir (🟢 Yeşil / 🟡 Kehribar / 🔴 Kırmızı) ve çift yönlü güncellenir.</p>
           </div>
-          <button id="btnCreateSticky" class="btn-primary">📌 + Yeni Yapışkan Not Oluştur</button>
+          <button id="btnCreateSticky" class="btn-primary">📌 + Serbest Yapışkan Not Aç</button>
         </div>
 
         <div id="stickiesGrid" class="stickies-grid"></div>

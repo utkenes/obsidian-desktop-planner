@@ -1,62 +1,53 @@
-# 💎 Obsidian Desktop Planner & Sticky Widgets (`MCP-Enabled`)
+# 💎 Obsidian Desktop Planner v2.0 — Live AI Agent Cockpit & Physical HUD (`MCP-Enabled`)
 
-Windows desktop productivity & academic planner built with **Electron**, featuring **real-time two-way Obsidian Vault Markdown synchronization**, **floating desktop sticky-note widgets** with subtask progress bars, **exam week & project deadline countdowns**, and a built-in **Model Context Protocol (MCP) server** so AI agents can read and update tasks live on screen.
+Stop losing AI agent roadmaps in the **"Chat Graveyard"**.  
+**Obsidian Desktop Planner v2.0** is an Electron desktop cockpit & floating HUD widget engine that anchors your multi-session AI coding plans (**Claude Code, Cursor, Gemini CLI, Antigravity, Codex**) into **two-way Obsidian Markdown (`00-Planner/`)**, **mathematical Schedule Drift tracking**, **`.ics` mobile/desktop calendar feeds**, and **live color-shifting Windows Desktop HUD widgets**.
 
----
-
-## ✨ Key Features
-
-- **✅ Task & Subtask Progress Engine (`%0–%100`)**
-  - Create, categorize, prioritize (`Urgent`, `High`, `Medium`, `Low`), and search tasks.
-  - Inline subtask management (`+ Add` / `✕ Remove` / `[x] Check`) with **automatic percentage calculation** (or manual progress slider for single-step tasks).
-  - One-click **Pin Task to Desktop** converts any task + its subtasks into a floating sticky-note window.
-- **📌 Floating Desktop Sticky Note Widgets**
-  - Independent frameless windows that live directly on the Windows desktop and persist their screen coordinates (`x, y, width, height`).
-  - Toggle **Always-on-Top**, collapse into a compact header strip, cycle across **5 color themes** (*Amber, Emerald, Sky, Violet, Rose*), and check/add/remove subtasks with a live `%` progress bar right inside the widget.
-  - System tray integration keeps desktop sticky notes alive even when the main dashboard window is closed.
-- **⏳ Exam Weeks, Project Deadlines & Monthly Calendar**
-  - Dedicated countdown cards (`days remaining`, urgency color coding) for university exam weeks (date ranges) and project submission deadlines.
-  - Interactive monthly calendar grid showing color-coded chips for deadlines, exams, and due tasks.
-- **🔄 Live Two-Way Obsidian Markdown Sync (`00-Planner/`)**
-  - Every change writes human-readable Markdown files into your Obsidian vault (`PLANNER_OZET.md`, `GOREVLER.md`, `SINAV_VE_TESLIMLER.md`, `YAPISKAN_NOTLAR.md`).
-  - Checking `- [x]` or adding `- [ ]` subtasks inside `GOREVLER.md` in Obsidian triggers `fs.watch` and **hot-reloads the desktop UI & sticky widgets within ~250ms**.
-- **🤖 Built-in MCP Server (`mcp/obsidian-planner-mcp.mjs`)**
-  - Zero-dependency stdio MCP server exposing `planner_get_overview`, `planner_upsert_task`, `planner_manage_subtask`, `planner_upsert_event`, `planner_upsert_sticky`, and `planner_delete_item` for AI assistants (Claude, Gemini CLI, Antigravity, Cursor).
+100% schema-compatible with the official **[Obsidian Agent Planner](https://agensi.io/skills/obsidian-agent-planner-two-way-sync-drift-guard)** skill.
 
 ---
 
-## 🏗️ Project Structure
+## 🚀 What's New in v2.0 (Live Agent Cockpit Sprint)
 
-```text
-obsidian-desktop-planner/
-├── src/
-│   ├── main/
-│   │   ├── main.js          # Electron main process, multi-window sticky manager & system tray
-│   │   ├── preload.js       # Context-isolated IPC bridge (contextBridge)
-│   │   └── store.js         # Atomic JSON + two-way Obsidian Markdown sync & fs.watch engine
-│   └── renderer/
-│       ├── index.html       # Main frameless planner UI (Tasks, Deadlines, Calendar, Stickies)
-│       ├── styles.css       # Obsidian dark theme & component styling
-│       ├── app.js           # Main dashboard state & event controller
-│       ├── sticky.html      # Floating desktop sticky-note widget UI
-│       └── sticky.js        # Live sticky-note subtask & progress controller
-├── mcp/
-│   └── obsidian-planner-mcp.mjs  # Model Context Protocol (MCP) server for AI agent access
-├── assets/
-│   ├── icon.png
-│   └── icon.ico
-└── package.json
+- **⚡ Session Anchor (`Next Single Action` & `sessionNote` Checkpoints)**
+  - Every task carries a `project` slug and a persistent `sessionNote` (*"Where we left off & what comes next"*).
+  - Starting a new AI console/IDE session? `planner_get_overview` immediately tells your agent the exact task, schedule drift status, and single next action.
+- **🛡️ Mathematical Schedule Drift Guard (`startDate → dueDate`)**
+  - Compares elapsed calendar window (`expectedProgress %`) against actual subtask completion (`progress %`).
+  - Classifies every plan in real time (`🟢 On Track`, `🟡 At Risk`, `🔴 Behind Schedule`, `🔴 Overdue`) and draws an expected-timeline tick directly on the progress bar.
+- **🎯 Live Bi-Directional Desktop HUD Widgets (`pinToHud`)**
+  - Link any roadmap task to a floating Windows Desktop HUD widget.
+  - As your AI agent codes or runs `planner_session_checkpoint` (or via Git hook CLI), the floating HUD bar physically fills up (`%30 → %55`) and **automatically shifts color** (`emerald` → `amber` → `rose`) based on schedule drift!
+  - Checking off a step on the floating HUD syncs straight back to the parent task and Obsidian Markdown.
+- **📅 Real-World Phone & PC Calendar Bridge (`PLANNER_CALENDAR.ics`)**
+  - Automatically generates an RFC 5545 `.ics` feed inside `00-Planner/PLANNER_CALENDAR.ics` with 12h/24h `VALARM` reminders for Apple, Google, and Outlook calendars.
+- **🌍 Bilingual (`TR` / `EN`) Zero-Dependency Sync Engine**
+  - SHA-256 hash-guarded two-way sync across `GOREVLER.md` / `TASKS.md`, `SINAV_VE_TESLIMLER.md` / `DEADLINES.md`, and `YAPISKAN_NOTLAR.md` / `STICKY_NOTES.md`.
+
+---
+
+## 🤖 Built-in MCP Server & Console / Git-Hook CLI (`mcp/obsidian-planner-mcp.mjs`)
+
+### MCP Tools Exposed (`v2.0.0`)
+- `planner_get_overview` — Returns `scheduleHealth`, `nextAction` (session anchor), `calendarIcsPath`, tasks (with `drift`), deadlines, and HUD stickies.
+- `planner_session_checkpoint` — **One-call agent/commit trigger**: completes a subtask (by name or `completeNextStep: true`), saves `sessionNote`, updates the live Desktop HUD bar, and returns the next step.
+- `planner_upsert_task` — Supports `project`, `startDate`, `dueDate`, `sessionNote`, `pinToHud`, and `%0–%100` `subtasks`.
+- `planner_manage_subtask` / `planner_upsert_event` / `planner_upsert_sticky` / `planner_export_calendar` / `planner_delete_item`.
+
+### Console & Git Post-Commit CLI Trigger
+Update your physical Desktop HUD directly from any terminal or `.git/hooks/post-commit`:
+
+```bash
+# Check schedule health & next single action
+node mcp/obsidian-planner-mcp.mjs status
+
+# Advance the active project's next step & update Desktop HUD live
+node mcp/obsidian-planner-mcp.mjs checkpoint --project core-workspace --complete-next --pin-hud --note "Completed API validation layer"
 ```
 
 ---
 
-## 🚀 Getting Started
-
-### Prerequisites
-- **Node.js** `v20+`
-- Optional: **Obsidian** vault path via `OBSIDIAN_VAULT_PATH` environment variable (defaults to `D:\ai-studio\memory\vault` if present, otherwise `~/Documents/Obsidian-Planner-Vault`).
-
-### Installation & Run
+## 🛠️ Installation & Run
 
 ```bash
 git clone https://github.com/utkenes/obsidian-desktop-planner.git
@@ -65,18 +56,16 @@ npm install
 npm start
 ```
 
-### Connecting AI Agents via MCP
-
-Add the bundled MCP server to your `mcp_config.json` / `settings.json`:
+### MCP Configuration (`mcp_config.json` / `settings.json`)
 
 ```json
 {
   "mcpServers": {
     "obsidian-planner": {
       "command": "node",
-      "args": ["/path/to/obsidian-desktop-planner/mcp/obsidian-planner-mcp.mjs"],
+      "args": ["D:/obsidian-planlayici/mcp/obsidian-planner-mcp.mjs"],
       "env": {
-        "OBSIDIAN_VAULT_PATH": "/path/to/your/obsidian/vault"
+        "OBSIDIAN_VAULT_PATH": "D:/ai-studio/memory/vault"
       }
     }
   }

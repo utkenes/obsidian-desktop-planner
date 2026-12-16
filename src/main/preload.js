@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld("plannerAPI", {
   openStickyWindow: (stickyId) => ipcRenderer.invoke("planner:open-sticky", stickyId),
   closeStickyWindow: (stickyId) => ipcRenderer.invoke("planner:close-sticky", stickyId),
   openObsidianFolder: () => ipcRenderer.invoke("planner:open-obsidian"),
+  openCalendarIcs: () => ipcRenderer.invoke("planner:open-calendar-ics"),
   windowControl: (action) => ipcRenderer.invoke("window:control", action),
   onStateUpdated: (callback) => {
     const handler = (_event, state, source) => callback(state, source);

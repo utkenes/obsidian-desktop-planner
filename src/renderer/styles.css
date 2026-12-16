@@ -838,3 +838,223 @@ input:focus, select:focus, textarea:focus {
   border-color: #fff;
   transform: scale(1.12);
 }
+
+
+/* === v2.0 Canlı Ajan Kokpiti, Oturum Çapası & Drift Guard === */
+.ver-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.25);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  margin-left: 5px;
+}
+
+.drift-mini-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.d-pill {
+  flex: 1;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 4px;
+  border-radius: 7px;
+  background: #121522;
+  border: 1px solid var(--border);
+}
+
+.anchor-cockpit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.16) 0%, rgba(16, 185, 129, 0.1) 100%);
+  border: 1px solid rgba(139, 92, 246, 0.45);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+
+.anchor-left {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.anchor-top-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.anchor-eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #c4b5fd;
+}
+
+.anchor-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.anchor-step {
+  font-size: 16px;
+  font-weight: 800;
+  color: #fef08a;
+}
+
+.anchor-sub {
+  font-size: 12.5px;
+  color: #cbd5e1;
+}
+
+.anchor-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-emerald {
+  background: var(--emerald);
+  color: #052e16;
+  border: none;
+  border-radius: 9px;
+  padding: 9px 14px;
+  font-size: 12.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: 0.15s;
+}
+
+.btn-emerald:hover {
+  background: #34d399;
+}
+
+.proj-chip {
+  font-family: Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: rgba(139, 92, 246, 0.22);
+  color: #ddd6fe;
+  border: 1px solid rgba(139, 92, 246, 0.35);
+}
+
+.drift-ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+.drift-warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.4); }
+.drift-bad { background: rgba(244, 63, 94, 0.2); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.45); }
+.drift-completed { background: rgba(14, 165, 233, 0.18); color: #7dd3fc; }
+.drift-neutral { background: #23283d; color: #94a3b8; }
+
+.task-card.border-overdue,
+.task-card.border-behind_schedule {
+  border-left: 4px solid var(--rose);
+}
+
+.task-card.border-at_risk {
+  border-left: 4px solid var(--amber);
+}
+
+.task-card.border-on_track {
+  border-left: 4px solid var(--emerald);
+}
+
+.progress-track {
+  position: relative;
+}
+
+.expected-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #f8fafc;
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.95);
+  z-index: 2;
+}
+
+.fill-behind_schedule,
+.fill-overdue {
+  background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.fill-at_risk {
+  background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+.progress-submeta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 5px;
+}
+
+.session-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 4px 10px;
+}
+
+.session-icon {
+  font-size: 13px;
+}
+
+.session-inline-input {
+  flex: 1;
+  background: transparent !important;
+  border: none !important;
+  padding: 4px 2px !important;
+  font-size: 12px !important;
+  color: #cbd5e1 !important;
+}
+
+.hud-active-btn {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+.hud-toggle-group .hud-check-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 11px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-main);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.hud-live-tag {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.3);
+  border: 1px solid rgba(196, 181, 253, 0.45);
+  color: #ede9fe;
+  white-space: nowrap;
+}
