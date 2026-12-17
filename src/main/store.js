@@ -17,6 +17,7 @@ const LOCALES = {
       tasks: "GOREVLER.md",
       events: "SINAV_VE_TESLIMLER.md",
       stickies: "YAPISKAN_NOTLAR.md",
+      archive: "ARSIV.md",
       calendar: "PLANNER_CALENDAR.ics",
     },
     defaultCategory: "Genel",
@@ -67,6 +68,10 @@ const LOCALES = {
       dateLabel: "Tarih",
       notesLabel: "Notlar",
       sessionLabel: "Oturum Notu",
+      blockedByLabel: "Beklenen Ön Koşul",
+      archiveFileTitle: "# 🗄️ Tamamlanan Görev Arşivi ve Oturum Geçmişi",
+      archivedAtLabel: "Arşivlendi",
+      historyLabel: "Oturum Geçmişi",
     },
   },
   en: {
@@ -75,6 +80,7 @@ const LOCALES = {
       tasks: "TASKS.md",
       events: "DEADLINES.md",
       stickies: "STICKY_NOTES.md",
+      archive: "ARCHIVE.md",
       calendar: "PLANNER_CALENDAR.ics",
     },
     defaultCategory: "General",
@@ -125,6 +131,10 @@ const LOCALES = {
       dateLabel: "Date",
       notesLabel: "Notes",
       sessionLabel: "Checkpoint",
+      blockedByLabel: "Blocked by",
+      archiveFileTitle: "# 🗄️ Completed Plan Archive & Session History",
+      archivedAtLabel: "Archived",
+      historyLabel: "Session History",
     },
   },
 };
@@ -145,10 +155,12 @@ const ACTIVE_LANG = resolveLanguage(PLANNER_DIR);
 const ACTIVE_FILES = LOCALES[ACTIVE_LANG].files;
 
 const DATA_FILE = path.join(PLANNER_DIR, "planner-data.json");
+const LOCK_FILE = path.join(PLANNER_DIR, "planner-data.lock");
 const SUMMARY_MD = path.join(PLANNER_DIR, ACTIVE_FILES.summary);
 const TASKS_MD = path.join(PLANNER_DIR, ACTIVE_FILES.tasks);
 const EVENTS_MD = path.join(PLANNER_DIR, ACTIVE_FILES.events);
 const STICKIES_MD = path.join(PLANNER_DIR, ACTIVE_FILES.stickies);
+const ARCHIVE_MD = path.join(PLANNER_DIR, ACTIVE_FILES.archive);
 const CALENDAR_ICS = path.join(PLANNER_DIR, ACTIVE_FILES.calendar);
 
 function makeId(prefix = "id") {
@@ -209,20 +221,183 @@ function sanitizeMeta(value) {
     .trim();
 }
 
+function sleepSyncMs(ms) {
+  const duration = Math.max(1, Number(ms) || 10);
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, duration);
+  } catch {
+    const end = Date.now() + duration;
+    while (Date.now() < end) {}
+  }
+}
+
+function normalizeWikiLink(rawLink) {
+  if (!rawLink) return "";
+  let cleaned = String(rawLink).trim();
+  if (cleaned.startsWith("[[") && cleaned.endsWith("]]")) {
+    cleaned = cleaned.slice(2, -2).trim();
+  }
+  const pipeIdx = cleaned.indexOf("|");
+  if (pipeIdx !== -1) cleaned = cleaned.slice(0, pipeIdx).trim();
+  return sanitizeMeta(cleaned).replace(/\\/g, "/");
+}
+
+function stripYamlFrontmatter(markdownText) {
+  return String(markdownText ?? "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
+}
+
+function yamlScalar(val) {
+  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  return `"${String(val ?? "").replace(/"/g, '\\"')}"`;
+}
+
+function buildYamlFrontmatter(fields) {
+  const lines = ["---"];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      lines.push(value.length === 0 ? `${key}: []` : `${key}: [${value.map((v) => yamlScalar(v)).join(", ")}]`);
+    } else {
+      lines.push(`${key}: ${yamlScalar(value)}`);
+    }
+  }
+  lines.push("---", "");
+  return lines.join("\n");
+}
+
+const VALID_RECURRENCES = new Set(["daily", "weekly", "biweekly", "monthly"]);
+
+function normalizeRecurrence(raw) {
+  const clean = String(raw || "").trim().toLowerCase();
+  return VALID_RECURRENCES.has(clean) ? clean : "";
+}
+
+function recurrenceToRrule(recurrence) {
+  switch (normalizeRecurrence(recurrence)) {
+    case "daily":
+      return "RRULE:FREQ=DAILY";
+    case "weekly":
+      return "RRULE:FREQ=WEEKLY";
+    case "biweekly":
+      return "RRULE:FREQ=WEEKLY;INTERVAL=2";
+    case "monthly":
+      return "RRULE:FREQ=MONTHLY";
+    default:
+      return null;
+  }
+}
+
+function advanceDateByRecurrence(dateStr, recurrence) {
+  const dt = parseLocalDate(dateStr);
+  const rec = normalizeRecurrence(recurrence);
+  if (!dt || !rec) return dateStr;
+  if (rec === "daily") dt.setDate(dt.getDate() + 1);
+  else if (rec === "weekly") dt.setDate(dt.getDate() + 7);
+  else if (rec === "biweekly") dt.setDate(dt.getDate() + 14);
+  else if (rec === "monthly") {
+    const origDay = dt.getDate();
+    dt.setDate(1);
+    dt.setMonth(dt.getMonth() + 1);
+    const maxDay = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+    dt.setDate(Math.min(origDay, maxDay));
+  }
+  return todayIsoDate(dt);
+}
+
+function normalizeDependsOn(rawDeps, selfId = "") {
+  if (!rawDeps) return [];
+  const list = Array.isArray(rawDeps) ? rawDeps : String(rawDeps).split(",");
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = sanitizeMeta(item).replace(/,/g, "").trim();
+    if (!clean || clean === "-" || clean === selfId || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+function getUnmetDependencies(task, tasksById) {
+  if (!task || !Array.isArray(task.dependsOn) || task.dependsOn.length === 0 || !tasksById) return [];
+  const map = tasksById instanceof Map ? tasksById : new Map((tasksById || []).map((t) => [t.id, t]));
+  const unmet = [];
+  for (const depId of task.dependsOn) {
+    const depTask = map.get(depId);
+    if (depTask && !depTask.completed) unmet.push(depId);
+  }
+  return unmet;
+}
+
+function hasCascadingDrift(task, tasksById, referenceDateStr, visited = new Set()) {
+  if (!task || !tasksById || !Array.isArray(task.dependsOn) || task.dependsOn.length === 0) return false;
+  const map = tasksById instanceof Map ? tasksById : new Map((tasksById || []).map((t) => [t.id, t]));
+  visited.add(task.id);
+  for (const depId of task.dependsOn) {
+    if (visited.has(depId)) continue;
+    const dep = map.get(depId);
+    if (!dep || dep.completed) continue;
+    const depDrift = computeTaskDrift(dep, referenceDateStr);
+    if (depDrift.status === "overdue" || depDrift.status === "behind_schedule") return true;
+    if (task.dueDate && dep.dueDate && dep.dueDate > task.dueDate) return true;
+    if (hasCascadingDrift(dep, map, referenceDateStr, visited)) return true;
+  }
+  return false;
+}
+
+function parseSubtaskEntry(raw, idPrefix = "sub") {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    const weightMatch = trimmed.match(/^(.+?)\s*@(\d+(?:\.\d+)?)$/);
+    if (weightMatch) {
+      const w = Number(weightMatch[2]);
+      return { id: makeId(idPrefix), title: weightMatch[1].trim(), done: false, weight: Number.isFinite(w) && w > 0 ? w : 1 };
+    }
+    return { id: makeId(idPrefix), title: trimmed, done: false, weight: 1 };
+  }
+  const w = Number(raw?.weight);
+  return {
+    id: raw?.id || makeId(idPrefix),
+    title: String(raw?.title || "").trim(),
+    done: Boolean(raw?.done),
+    weight: Number.isFinite(w) && w > 0 ? w : 1,
+  };
+}
+
+function normalizeSessionHistory(rawHistory, currentNote, timestamp) {
+  const history = Array.isArray(rawHistory)
+    ? rawHistory
+        .map((entry) => ({ note: String(entry?.note || "").trim(), at: String(entry?.at || timestamp) }))
+        .filter((entry) => entry.note.length > 0)
+    : [];
+  const trimmedNote = String(currentNote || "").trim();
+  if (trimmedNote && (history.length === 0 || history[history.length - 1].note !== trimmedNote)) {
+    history.push({ note: trimmedNote, at: timestamp });
+  }
+  return history.slice(-15);
+}
+
 function computeProgress(item) {
   const subs = Array.isArray(item.subtasks) ? item.subtasks : [];
   if (subs.length > 0) {
-    const doneCount = subs.filter((s) => Boolean(s.done)).length;
-    return Math.round((doneCount / subs.length) * 100);
+    const totalWeight = subs.reduce((acc, s) => acc + (Number(s.weight) > 0 ? Number(s.weight) : 1), 0);
+    const doneWeight = subs.reduce(
+      (acc, s) => acc + (s.done ? (Number(s.weight) > 0 ? Number(s.weight) : 1) : 0),
+      0
+    );
+    return totalWeight > 0 ? Math.round((doneWeight / totalWeight) * 100) : 0;
   }
   if (item.completed || item.done) return 100;
   const manual = Number(item.manualProgress ?? item.progress ?? 0);
   return Math.max(0, Math.min(100, Number.isFinite(manual) ? Math.round(manual) : 0));
 }
 
-function computeTaskDrift(task, referenceDateStr = todayIsoDate()) {
+function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = null) {
   const progress = computeProgress(task);
   const daysRemaining = task.dueDate ? daysBetween(referenceDateStr, task.dueDate) : null;
+  const blockedBy = getUnmetDependencies(task, tasksById);
+  const blocked = !(task.completed || progress >= 100) && blockedBy.length > 0;
+  const cascadingRisk = blocked ? hasCascadingDrift(task, tasksById, referenceDateStr) : false;
 
   if (task.completed || progress >= 100) {
     return {
@@ -231,6 +406,9 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate()) {
       expectedProgress: 100,
       driftPercent: 0,
       daysRemaining,
+      blocked: false,
+      blockedBy: [],
+      cascadingRisk: false,
     };
   }
 
@@ -241,6 +419,9 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate()) {
       expectedProgress: null,
       driftPercent: 0,
       daysRemaining: null,
+      blocked,
+      blockedBy,
+      cascadingRisk,
     };
   }
 
@@ -251,6 +432,9 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate()) {
       expectedProgress: 100,
       driftPercent: Math.max(1, 100 - progress),
       daysRemaining,
+      blocked,
+      blockedBy,
+      cascadingRisk,
     };
   }
 
@@ -265,24 +449,18 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate()) {
   const driftPercent = Math.max(0, expectedProgress - progress);
 
   if (driftPercent >= 25 || (daysRemaining <= 1 && progress < 60)) {
-    return { status: "behind_schedule", progress, expectedProgress, driftPercent, daysRemaining };
+    return { status: "behind_schedule", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
   }
   if (driftPercent >= 10 || (daysRemaining <= 3 && progress < 40)) {
-    return { status: "at_risk", progress, expectedProgress, driftPercent, daysRemaining };
+    return { status: "at_risk", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
   }
-  return { status: "on_track", progress, expectedProgress, driftPercent, daysRemaining };
+  return { status: "on_track", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
 }
 
 function normalizeTask(t, lang = ACTIVE_LANG) {
   const dict = LOCALES[lang] || LOCALES.tr;
   const subtasks = Array.isArray(t.subtasks)
-    ? t.subtasks
-        .map((s) => ({
-          id: s.id || makeId("sub"),
-          title: String(s.title || "").trim(),
-          done: Boolean(s.done),
-        }))
-        .filter((s) => s.title.length > 0)
+    ? t.subtasks.map((s) => parseSubtaskEntry(s, "sub")).filter((s) => s.title.length > 0)
     : [];
 
   let completed = Boolean(t.completed);
@@ -296,8 +474,11 @@ function normalizeTask(t, lang = ACTIVE_LANG) {
   }
 
   const createdAt = t.createdAt || new Date().toISOString();
+  const updatedAt = t.updatedAt || new Date().toISOString();
+  const sessionNote = String(t.sessionNote || "").trim();
+  const id = t.id || makeId("task");
   const normalized = {
-    id: t.id || makeId("task"),
+    id,
     title: String(t.title || dict.newTaskTitle).trim(),
     description: String(t.description || "").trim(),
     project: String(t.project || "").trim(),
@@ -305,13 +486,18 @@ function normalizeTask(t, lang = ACTIVE_LANG) {
     priority: ["urgent", "high", "medium", "low"].includes(t.priority) ? t.priority : "medium",
     startDate: String(t.startDate || createdAt.slice(0, 10)).trim(),
     dueDate: String(t.dueDate || "").trim(),
+    recurrence: normalizeRecurrence(t.recurrence),
+    dependsOn: normalizeDependsOn(t.dependsOn, id),
+    wikiLink: normalizeWikiLink(t.wikiLink),
     completed,
+    completedAt: completed ? String(t.completedAt || updatedAt) : "",
     manualProgress: Math.max(0, Math.min(100, Math.round(manualProgress))),
-    sessionNote: String(t.sessionNote || "").trim(),
+    sessionNote,
+    sessionHistory: normalizeSessionHistory(t.sessionHistory, sessionNote, updatedAt),
     pinToHud: Boolean(t.pinToHud),
     subtasks,
     createdAt,
-    updatedAt: t.updatedAt || new Date().toISOString(),
+    updatedAt,
   };
   normalized.progress = computeProgress(normalized);
   return normalized;
@@ -327,6 +513,7 @@ function normalizeEvent(ev, lang = ACTIVE_LANG) {
     date: ev.date || todayIsoDate(),
     endDate: String(ev.endDate || "").trim(),
     time: String(ev.time || "23:59").trim(),
+    recurrence: normalizeRecurrence(ev.recurrence),
     notes: String(ev.notes || "").trim(),
     completed: Boolean(ev.completed),
     linkedTaskId: String(ev.linkedTaskId || "").trim(),
@@ -336,13 +523,7 @@ function normalizeEvent(ev, lang = ACTIVE_LANG) {
 function normalizeSticky(st, idx = 0, lang = ACTIVE_LANG) {
   const dict = LOCALES[lang] || LOCALES.tr;
   const subtasks = Array.isArray(st.subtasks)
-    ? st.subtasks
-        .map((s) => ({
-          id: s.id || makeId("ssub"),
-          title: String(s.title || "").trim(),
-          done: Boolean(s.done),
-        }))
-        .filter((s) => s.title.length > 0)
+    ? st.subtasks.map((s) => parseSubtaskEntry(s, "ssub")).filter((s) => s.title.length > 0)
     : [];
 
   let manualProgress = Number(st.manualProgress ?? st.progress ?? 0);
@@ -454,6 +635,7 @@ const DRIFT_RANK = {
 const PRIORITY_RANK = { urgent: 0, high: 1, medium: 2, low: 3 };
 
 function pickNextAction(state, referenceDateStr = todayIsoDate(), projectFilter = "") {
+  const tasksById = new Map((state.tasks || []).map((t) => [t.id, t]));
   const openTasks = (state.tasks || []).filter((t) => {
     if (t.completed) return false;
     if (projectFilter && (t.project || "").toLowerCase() !== projectFilter.toLowerCase()) return false;
@@ -462,17 +644,22 @@ function pickNextAction(state, referenceDateStr = todayIsoDate(), projectFilter 
 
   if (openTasks.length === 0) return null;
 
-  const ranked = openTasks
-    .map((task) => ({ task, drift: computeTaskDrift(task, referenceDateStr) }))
-    .sort((a, b) => {
-      const dDiff = (DRIFT_RANK[a.drift.status] ?? 9) - (DRIFT_RANK[b.drift.status] ?? 9);
-      if (dDiff !== 0) return dDiff;
-      const pDiff = (PRIORITY_RANK[a.task.priority] ?? 9) - (PRIORITY_RANK[b.task.priority] ?? 9);
-      if (pDiff !== 0) return pDiff;
-      const aDue = a.task.dueDate || "9999-99-99";
-      const bDue = b.task.dueDate || "9999-99-99";
-      return aDue.localeCompare(bDue);
-    });
+  const withDrift = openTasks.map((task) => ({
+    task,
+    drift: computeTaskDrift(task, referenceDateStr, tasksById),
+  }));
+  const unblocked = withDrift.filter((entry) => !entry.drift.blocked);
+  const candidates = unblocked.length > 0 ? unblocked : withDrift;
+
+  const ranked = candidates.sort((a, b) => {
+    const dDiff = (DRIFT_RANK[a.drift.status] ?? 9) - (DRIFT_RANK[b.drift.status] ?? 9);
+    if (dDiff !== 0) return dDiff;
+    const pDiff = (PRIORITY_RANK[a.task.priority] ?? 9) - (PRIORITY_RANK[b.task.priority] ?? 9);
+    if (pDiff !== 0) return pDiff;
+    const aDue = a.task.dueDate || "9999-99-99";
+    const bDue = b.task.dueDate || "9999-99-99";
+    return aDue.localeCompare(bDue);
+  });
 
   const top = ranked[0];
   const nextSubtask = (top.task.subtasks || []).find((s) => !s.done) || null;
@@ -487,6 +674,9 @@ function pickNextAction(state, referenceDateStr = todayIsoDate(), projectFilter 
     driftStatus: top.drift.status,
     driftPercent: top.drift.driftPercent,
     daysRemaining: top.drift.daysRemaining,
+    blocked: top.drift.blocked,
+    blockedBy: top.drift.blockedBy,
+    cascadingRisk: top.drift.cascadingRisk,
     nextStep: nextSubtask ? nextSubtask.title : top.task.title,
     nextSubtaskId: nextSubtask ? nextSubtask.id : null,
     sessionNote: top.task.sessionNote || null,
@@ -514,6 +704,7 @@ function reconcileHudStickies(state, lang = ACTIVE_LANG, referenceDateStr = toda
           id: linkedTask.subtasks[idx]?.id || makeId("sub"),
           title: s.title,
           done: Boolean(s.done),
+          weight: Number(s.weight) > 0 ? Number(s.weight) : linkedTask.subtasks[idx]?.weight ?? 1,
         }));
       } else {
         linkedTask.manualProgress = st.manualProgress;
@@ -528,11 +719,12 @@ function reconcileHudStickies(state, lang = ACTIVE_LANG, referenceDateStr = toda
     const existingIdx = (state.stickies || []).findIndex((s) => s.linkedTaskId === task.id);
     if (!task.pinToHud) continue;
 
-    const drift = computeTaskDrift(task, referenceDateStr);
+    const drift = computeTaskDrift(task, referenceDateStr, tasksById);
     const dict = LOCALES[lang] || LOCALES.tr;
     const hudContentParts = [];
     if (task.project) hudContentParts.push(`[${task.project}]`);
     hudContentParts.push(dict.drift[drift.status]);
+    if (drift.blocked) hudContentParts.push(`🔒 ${dict.headers.blockedByLabel}: ${drift.blockedBy.join(", ")}`);
     if (task.dueDate) hudContentParts.push(dict.remaining(drift.daysRemaining));
     if (task.sessionNote) hudContentParts.push(`→ ${task.sessionNote}`);
 
@@ -540,6 +732,7 @@ function reconcileHudStickies(state, lang = ACTIVE_LANG, referenceDateStr = toda
       id: (existingIdx !== -1 && state.stickies[existingIdx].subtasks[i]?.id) || makeId("ssub"),
       title: s.title,
       done: Boolean(s.done),
+      weight: Number(s.weight) > 0 ? Number(s.weight) : 1,
     }));
 
     const prevSticky = existingIdx !== -1 ? state.stickies[existingIdx] : null;
@@ -593,7 +786,7 @@ function finalizeParsedTask(draft, prev, lang = ACTIVE_LANG) {
 
 function parseTasksMarkdownIntoState(markdownText, currentState, lang = ACTIVE_LANG) {
   const dict = LOCALES[lang] || LOCALES.tr;
-  const lines = String(markdownText).split(/\r?\n/);
+  const lines = stripYamlFrontmatter(markdownText).split(/\r?\n/);
   const existingById = new Map((currentState.tasks || []).map((t) => [t.id, t]));
   const parsedTasks = [];
   let current = null;
@@ -619,6 +812,9 @@ function parseTasksMarkdownIntoState(markdownText, currentState, lang = ACTIVE_L
         priority: meta.pri || prev?.priority || "medium",
         startDate: meta.start && meta.start !== "-" ? meta.start : prev?.startDate || todayIsoDate(),
         dueDate: meta.due && meta.due !== "-" ? meta.due : prev?.dueDate || "",
+        recurrence: meta.rec ? (meta.rec === "-" ? "" : normalizeRecurrence(meta.rec)) : prev?.recurrence || "",
+        dependsOn: meta.deps ? (meta.deps === "-" ? [] : normalizeDependsOn(meta.deps)) : prev?.dependsOn || [],
+        wikiLink: meta.link ? (meta.link === "-" ? "" : normalizeWikiLink(meta.link)) : prev?.wikiLink || "",
         manualProgress:
           meta.mprog !== undefined ? Number(meta.mprog) : prev?.manualProgress ?? (completed ? 100 : 0),
         pinToHud: meta.hud !== undefined ? meta.hud === "true" : Boolean(prev?.pinToHud),
@@ -635,7 +831,11 @@ function parseTasksMarkdownIntoState(markdownText, currentState, lang = ACTIVE_L
       const quoteBody = line.slice(2).trim();
       const checkpointPrefixEn = "Checkpoint:";
       const checkpointPrefixTr = "Oturum Notu:";
-      if (quoteBody.startsWith(checkpointPrefixEn)) {
+      if (quoteBody.startsWith("🔗 ") || quoteBody.toLowerCase().startsWith("link:")) {
+        const rawTarget = quoteBody.startsWith("🔗 ") ? quoteBody.slice(2).trim() : quoteBody.slice(5).trim();
+        const wikiMatch = rawTarget.match(/^\[\[(.+?)\]\]$/);
+        current.wikiLink = normalizeWikiLink(wikiMatch ? wikiMatch[1] : rawTarget);
+      } else if (quoteBody.startsWith(checkpointPrefixEn)) {
         current.sessionNote = quoteBody.slice(checkpointPrefixEn.length).trim();
       } else if (quoteBody.startsWith(checkpointPrefixTr)) {
         current.sessionNote = quoteBody.slice(checkpointPrefixTr.length).trim();
@@ -645,12 +845,19 @@ function parseTasksMarkdownIntoState(markdownText, currentState, lang = ACTIVE_L
       continue;
     }
 
-    const subMatch = line.match(/^-\s+\[([ xX])\]\s+(.+?)(?:\s*<!--\s*sub:([^\s-]+)\s*-->)?$/);
+    const subMatch = line.match(/^-\s+\[([ xX])\]\s+(.+?)(?:\s*<!--\s*(.+?)\s*-->)?$/);
     if (subMatch) {
+      const subMeta = parseMetaComment(subMatch[3] || "");
+      const parsedEntry = !subMatch[3] ? parseSubtaskEntry(subMatch[2], "sub") : null;
+      const metaWeight = subMeta.w !== undefined ? Number(subMeta.w) : undefined;
       current.subtasks.push({
-        id: subMatch[3] || makeId("sub"),
+        id: subMeta.sub || parsedEntry?.id || makeId("sub"),
         done: subMatch[1].toLowerCase() === "x",
-        title: subMatch[2].trim(),
+        title: parsedEntry ? parsedEntry.title : subMatch[2].trim(),
+        weight:
+          metaWeight !== undefined && Number.isFinite(metaWeight) && metaWeight > 0
+            ? metaWeight
+            : parsedEntry?.weight ?? 1,
       });
     }
   }
@@ -663,7 +870,7 @@ function parseTasksMarkdownIntoState(markdownText, currentState, lang = ACTIVE_L
 }
 
 function parseEventsMarkdownIntoState(markdownText, currentState, lang = ACTIVE_LANG) {
-  const lines = String(markdownText).split(/\r?\n/);
+  const lines = stripYamlFrontmatter(markdownText).split(/\r?\n/);
   const existingById = new Map((currentState.events || []).map((e) => [e.id, e]));
   const parsedEvents = [];
 
@@ -686,6 +893,7 @@ function parseEventsMarkdownIntoState(markdownText, currentState, lang = ACTIVE_
           date: meta.date || prev?.date || todayIsoDate(),
           endDate: meta.end && meta.end !== "-" ? meta.end : prev?.endDate || "",
           time: meta.time || prev?.time || "23:59",
+          recurrence: meta.rec ? (meta.rec === "-" ? "" : normalizeRecurrence(meta.rec)) : prev?.recurrence || "",
         },
         lang
       )
@@ -699,7 +907,7 @@ function parseEventsMarkdownIntoState(markdownText, currentState, lang = ACTIVE_
 }
 
 function parseStickiesMarkdownIntoState(markdownText, currentState, lang = ACTIVE_LANG) {
-  const lines = String(markdownText).split(/\r?\n/);
+  const lines = stripYamlFrontmatter(markdownText).split(/\r?\n/);
   const existingById = new Map((currentState.stickies || []).map((s) => [s.id, s]));
   const parsedStickies = [];
   let current = null;
@@ -728,12 +936,19 @@ function parseStickiesMarkdownIntoState(markdownText, currentState, lang = ACTIV
 
     if (!current) continue;
 
-    const subMatch = line.match(/^-\s+\[([ xX])\]\s+(.+?)(?:\s*<!--\s*ssub:([^\s-]+)\s*-->)?$/);
+    const subMatch = line.match(/^-\s+\[([ xX])\]\s+(.+?)(?:\s*<!--\s*(.+?)\s*-->)?$/);
     if (subMatch) {
+      const subMeta = parseMetaComment(subMatch[3] || "");
+      const parsedEntry = !subMatch[3] ? parseSubtaskEntry(subMatch[2], "ssub") : null;
+      const metaWeight = subMeta.w !== undefined ? Number(subMeta.w) : undefined;
       current.subtasks.push({
-        id: subMatch[3] || makeId("ssub"),
+        id: subMeta.ssub || parsedEntry?.id || makeId("ssub"),
         done: subMatch[1].toLowerCase() === "x",
-        title: subMatch[2].trim(),
+        title: parsedEntry ? parsedEntry.title : subMatch[2].trim(),
+        weight:
+          metaWeight !== undefined && Number.isFinite(metaWeight) && metaWeight > 0
+            ? metaWeight
+            : parsedEntry?.weight ?? 1,
       });
     } else if (line.length > 0 && !line.startsWith("# ")) {
       current.content = current.content ? `${current.content}\n${line}` : line;
@@ -747,6 +962,69 @@ function parseStickiesMarkdownIntoState(markdownText, currentState, lang = ACTIV
   return parsedStickies;
 }
 
+function formatProjectReference(projectSlug, vaultRoot = VAULT_ROOT) {
+  if (!projectSlug) return "";
+  if (vaultRoot) {
+    const projectDir = path.join(vaultRoot, "10-Projects", projectSlug);
+    if (fs.existsSync(path.join(projectDir, "CURRENT_STATE.md"))) {
+      return `[[10-Projects/${projectSlug}/CURRENT_STATE|${projectSlug}]]`;
+    }
+    if (fs.existsSync(path.join(projectDir, "PROJECT.md"))) {
+      return `[[10-Projects/${projectSlug}/PROJECT|${projectSlug}]]`;
+    }
+  }
+  return `\`[${projectSlug}]\``;
+}
+
+function renderArchiveMarkdown(state, lang = ACTIVE_LANG) {
+  const dict = LOCALES[lang] || LOCALES.tr;
+  const H = dict.headers;
+  const archivedTasks = Array.isArray(state.archivedTasks) ? state.archivedTasks : [];
+  const archivedEvents = Array.isArray(state.archivedEvents) ? state.archivedEvents : [];
+
+  const fm = buildYamlFrontmatter({
+    planner_role: "archive",
+    planner_version: state.version || 2,
+    locale: lang,
+    updated_at: state.updatedAt || new Date().toISOString(),
+    archived_tasks: archivedTasks.length,
+    archived_events: archivedEvents.length,
+    tags: ["obsidian-planner", "archive"],
+  });
+
+  const lines = [H.archiveFileTitle, ""];
+  for (const t of archivedTasks) {
+    const projBadge = t.project ? ` \`[${t.project}]\`` : "";
+    const linkBadge = t.wikiLink ? ` | 🔗 [[${t.wikiLink}]]` : "";
+    lines.push(
+      `## [x] ${t.title}${projBadge} <!-- id:${sanitizeMeta(t.id)} | archived:${sanitizeMeta(
+        t.archivedAt || t.completedAt || t.updatedAt
+      )} -->`
+    );
+    lines.push(`- **${H.archivedAtLabel}:** ${(t.archivedAt || t.completedAt || t.updatedAt || "").slice(0, 10)}${linkBadge}`);
+    if (t.description) lines.push(`- **${H.notesLabel}:** ${t.description}`);
+    if (Array.isArray(t.sessionHistory) && t.sessionHistory.length > 0) {
+      lines.push(`- **${H.historyLabel}:**`);
+      for (const h of t.sessionHistory) {
+        lines.push(`  - \`${String(h.at || "").slice(0, 19)}\` — ${h.note}`);
+      }
+    }
+    for (const s of t.subtasks || []) {
+      lines.push(`- [${s.done ? "x" : " "}] ${s.title}`);
+    }
+    lines.push("");
+  }
+
+  for (const ev of archivedEvents) {
+    lines.push(`## [x] ${ev.title} (${ev.date}) <!-- id:${sanitizeMeta(ev.id)} | type:${ev.type} -->`);
+    if (ev.course) lines.push(`- **${H.courseLabel}:** ${ev.course}`);
+    if (ev.notes) lines.push(`- **${H.notesLabel}:** ${ev.notes}`);
+    lines.push("");
+  }
+
+  return fm + lines.join("\n") + "\n";
+}
+
 function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = todayIsoDate()) {
   const dict = LOCALES[lang] || LOCALES.tr;
   const H = dict.headers;
@@ -757,16 +1035,41 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
       ? Math.round(state.tasks.reduce((acc, t) => acc + computeProgress(t), 0) / totalTasks)
       : 0;
 
+  const tasksById = new Map(state.tasks.map((t) => [t.id, t]));
   const driftCounts = { overdue: 0, behind_schedule: 0, at_risk: 0, on_track: 0 };
+  let blockedCount = 0;
   for (const t of state.tasks) {
     if (t.completed) continue;
-    const d = computeTaskDrift(t, referenceDateStr);
+    const d = computeTaskDrift(t, referenceDateStr, tasksById);
     if (d.status in driftCounts) driftCounts[d.status] += 1;
+    if (d.blocked) blockedCount += 1;
   }
+
+  const projectsList = [...new Set(state.tasks.map((t) => t.project).filter(Boolean))];
+  const sharedFrontmatter = {
+    planner_version: state.version || 2,
+    locale: lang,
+    updated_at: state.updatedAt || new Date().toISOString(),
+    projects: projectsList,
+    tags: ["obsidian-planner", "ai-cockpit"],
+  };
 
   const nextAction = pickNextAction(state, referenceDateStr);
 
   // 1. PLANNER_OZET.md / PLANNER_SUMMARY.md
+  const summaryFm = buildYamlFrontmatter({
+    planner_role: "cockpit",
+    ...sharedFrontmatter,
+    total_tasks: totalTasks,
+    completed_tasks: completedTasks,
+    open_tasks: totalTasks - completedTasks,
+    blocked_tasks: blockedCount,
+    overall_progress: avgProgress,
+    on_track: driftCounts.on_track,
+    at_risk: driftCounts.at_risk,
+    behind_or_overdue: driftCounts.behind_schedule + driftCounts.overdue,
+  });
+
   const summaryLines = [
     H.summaryTitle,
     "",
@@ -783,7 +1086,7 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
   if (!nextAction) {
     summaryLines.push(`> ✅ ${H.noOpenTasks}`);
   } else {
-    const projBadge = nextAction.project ? `\`[${nextAction.project}]\` ` : "";
+    const projBadge = nextAction.project ? `${formatProjectReference(nextAction.project)} ` : "";
     summaryLines.push(
       `- **Görev / Task:** ${projBadge}**${nextAction.taskTitle}** (\`${fmtPct(nextAction.progress, lang)}\` — ${
         dict.drift[nextAction.driftStatus]
@@ -813,20 +1116,24 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
 
   summaryLines.push("", H.tasksSection, "");
   for (const t of state.tasks) {
-    const d = computeTaskDrift(t, referenceDateStr);
-    const projPart = t.project ? ` \`[${t.project}]\`` : "";
+    const d = computeTaskDrift(t, referenceDateStr, tasksById);
+    const projPart = t.project ? ` ${formatProjectReference(t.project)}` : "";
+    const recPart = t.recurrence ? ` | 🔁 \`${t.recurrence}\`` : "";
+    const linkPart = t.wikiLink ? ` | 🔗 [[${t.wikiLink}]]` : "";
+    const blockedPart = d.blocked ? ` | 🔒 ${H.blockedByLabel}: \`${d.blockedBy.join(", ")}\`` : "";
     summaryLines.push(
       `- [${t.completed ? "x" : " "}]${projPart} **${t.title}** — \`${fmtPct(d.progress, lang)}\` | ${
         dict.drift[d.status]
       } | \`${dict.priority[t.priority]}\`${
         t.dueDate ? ` | \`${t.dueDate}\` (${dict.remaining(d.daysRemaining)})` : ""
-      }`
+      }${recPart}${linkPart}${blockedPart}`
     );
     if (t.sessionNote) {
       summaryLines.push(`  - 💬 *${H.sessionLabel}:* ${t.sessionNote}`);
     }
     for (const s of t.subtasks) {
-      summaryLines.push(`  - [${s.done ? "x" : " "}] ${s.title}`);
+      const wBadge = s.weight && s.weight !== 1 ? ` \`(w:${s.weight})\`` : "";
+      summaryLines.push(`  - [${s.done ? "x" : " "}] ${s.title}${wBadge}`);
     }
   }
 
@@ -845,6 +1152,13 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
   }
 
   // 2. GOREVLER.md / TASKS.md
+  const tasksFm = buildYamlFrontmatter({
+    planner_role: "tasks",
+    ...sharedFrontmatter,
+    total_tasks: totalTasks,
+    open_tasks: totalTasks - completedTasks,
+    overall_progress: avgProgress,
+  });
   const tasksLines = [H.tasksFileTitle, "", H.tasksFileHint, ""];
   for (const t of state.tasks) {
     const p = computeProgress(t);
@@ -858,10 +1172,18 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
     if (t.project) metaParts.push(`proj:${sanitizeMeta(t.project)}`);
     if (t.startDate) metaParts.push(`start:${sanitizeMeta(t.startDate)}`);
     if (t.pinToHud) metaParts.push(`hud:true`);
+    if (t.recurrence) metaParts.push(`rec:${sanitizeMeta(t.recurrence)}`);
+    if (Array.isArray(t.dependsOn) && t.dependsOn.length > 0) {
+      metaParts.push(`deps:${t.dependsOn.map(sanitizeMeta).join(",")}`);
+    }
+    if (t.wikiLink) metaParts.push(`link:${sanitizeMeta(t.wikiLink)}`);
 
     tasksLines.push(
       `## [${t.completed ? "x" : " "}] ${t.title} (${fmtPct(p, lang)}) <!-- ${metaParts.join(" | ")} -->`
     );
+    if (t.wikiLink) {
+      tasksLines.push(`> 🔗 [[${t.wikiLink}]]`);
+    }
     if (t.description) {
       tasksLines.push(`> ${t.description.replace(/\r?\n/g, " ")}`);
     }
@@ -869,17 +1191,29 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
       tasksLines.push(`> ${H.sessionLabel}: ${t.sessionNote.replace(/\r?\n/g, " ")}`);
     }
     for (const s of t.subtasks) {
-      tasksLines.push(`- [${s.done ? "x" : " "}] ${s.title} <!-- sub:${s.id} -->`);
+      const subComment = s.weight && s.weight !== 1 ? `sub:${s.id} | w:${s.weight}` : `sub:${s.id}`;
+      tasksLines.push(`- [${s.done ? "x" : " "}] ${s.title} <!-- ${subComment} -->`);
     }
     tasksLines.push("");
   }
 
   // 3. SINAV_VE_TESLIMLER.md / DEADLINES.md
+  const eventsFm = buildYamlFrontmatter({
+    planner_role: "deadlines",
+    ...sharedFrontmatter,
+    active_events: state.events.filter((e) => !e.completed).length,
+  });
   const eventsLines = [H.eventsFileTitle, ""];
   for (const ev of [...state.events].sort((a, b) => (a.date || "").localeCompare(b.date || ""))) {
-    const meta = `id:${ev.id} | type:${ev.type} | date:${ev.date} | end:${ev.endDate || "-"} | time:${
-      ev.time || "23:59"
-    }`;
+    const evMetaParts = [
+      `id:${ev.id}`,
+      `type:${ev.type}`,
+      `date:${ev.date}`,
+      `end:${ev.endDate || "-"}`,
+      `time:${ev.time || "23:59"}`,
+    ];
+    if (ev.recurrence) evMetaParts.push(`rec:${ev.recurrence}`);
+    const meta = evMetaParts.join(" | ");
     const diff = daysBetween(referenceDateStr, ev.date);
     eventsLines.push(`## [${ev.completed ? "x" : " "}] ${ev.title} <!-- ${meta} -->`);
     eventsLines.push(`- **${H.typeLabel}:** ${dict.eventType[ev.type] || ev.type}`);
@@ -894,6 +1228,11 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
   }
 
   // 4. YAPISKAN_NOTLAR.md / STICKY_NOTES.md
+  const stickiesFm = buildYamlFrontmatter({
+    planner_role: "stickies",
+    ...sharedFrontmatter,
+    pinned_stickies: state.stickies.filter((s) => s.pinnedOnDesktop).length,
+  });
   const stickiesLines = [H.stickiesFileTitle, ""];
   for (const st of state.stickies) {
     const p = computeProgress(st);
@@ -907,16 +1246,17 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
     stickiesLines.push(`## ${st.title} (${fmtPct(p, lang)}) <!-- ${metaParts.join(" | ")} -->`);
     if (st.content) stickiesLines.push(st.content);
     for (const s of st.subtasks) {
-      stickiesLines.push(`- [${s.done ? "x" : " "}] ${s.title} <!-- ssub:${s.id} -->`);
+      const ssubComment = s.weight && s.weight !== 1 ? `ssub:${s.id} | w:${s.weight}` : `ssub:${s.id}`;
+      stickiesLines.push(`- [${s.done ? "x" : " "}] ${s.title} <!-- ${ssubComment} -->`);
     }
     stickiesLines.push("");
   }
 
   return {
-    summaryMd: summaryLines.join("\n") + "\n",
-    tasksMd: tasksLines.join("\n") + "\n",
-    eventsMd: eventsLines.join("\n") + "\n",
-    stickiesMd: stickiesLines.join("\n") + "\n",
+    summaryMd: summaryFm + summaryLines.join("\n") + "\n",
+    tasksMd: tasksFm + tasksLines.join("\n") + "\n",
+    eventsMd: eventsFm + eventsLines.join("\n") + "\n",
+    stickiesMd: stickiesFm + stickiesLines.join("\n") + "\n",
   };
 }
 
@@ -960,12 +1300,14 @@ function renderIcsCalendar(state, referenceDateStr = todayIsoDate()) {
     if (ev.notes) descParts.push(ev.notes);
     if (ev.time) descParts.push(`Target time: ${ev.time}`);
 
+    const rrule = recurrenceToRrule(ev.recurrence);
     lines.push(
       "BEGIN:VEVENT",
       `UID:${ev.id}@obsidian-desktop-planner.local`,
       `DTSTAMP:${dtStamp}`,
       `DTSTART;VALUE=DATE:${startVal}`,
       `DTEND;VALUE=DATE:${endVal || startVal}`,
+      ...(rrule ? [rrule] : []),
       `SUMMARY:${escapeIcsText(summary)}`,
       `DESCRIPTION:${escapeIcsText(descParts.join("\n"))}`,
       "BEGIN:VALARM",
@@ -991,12 +1333,14 @@ function renderIcsCalendar(state, referenceDateStr = todayIsoDate()) {
       openSubs.length > 0 ? `Remaining Steps:\n${openSubs.join("\n")}` : "",
     ].filter(Boolean);
 
+    const rrule = recurrenceToRrule(task.recurrence);
     lines.push(
       "BEGIN:VEVENT",
       `UID:${task.id}@obsidian-desktop-planner.local`,
       `DTSTAMP:${dtStamp}`,
       `DTSTART;VALUE=DATE:${startVal}`,
       `DTEND;VALUE=DATE:${endVal}`,
+      ...(rrule ? [rrule] : []),
       `SUMMARY:${escapeIcsText(`[${drift.progress}%] ${task.title}`)}`,
       `DESCRIPTION:${escapeIcsText(descParts.join("\n"))}`,
       "BEGIN:VALARM",
@@ -1019,8 +1363,49 @@ class PlannerStore {
     this.lastWriteTs = 0;
     this.watcher = null;
     this.debounceTimer = null;
+    this._lockDepth = 0;
     this.lang = ACTIVE_LANG;
     this.ensureInitialized();
+  }
+
+  withLock(fn, { timeoutMs = 3000, staleMs = 10000 } = {}) {
+    if (this._lockDepth > 0) return fn();
+    fs.mkdirSync(PLANNER_DIR, { recursive: true });
+    const deadline = Date.now() + timeoutMs;
+    let acquired = false;
+    while (!acquired) {
+      try {
+        const fd = fs.openSync(LOCK_FILE, "wx");
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, ts: Date.now() }), "utf8");
+        fs.closeSync(fd);
+        acquired = true;
+      } catch (err) {
+        if (err && err.code === "EEXIST") {
+          try {
+            const stat = fs.statSync(LOCK_FILE);
+            if (Date.now() - stat.mtimeMs > staleMs) {
+              fs.unlinkSync(LOCK_FILE);
+              continue;
+            }
+          } catch {
+            continue;
+          }
+          if (Date.now() >= deadline) throw new Error(`Timed out acquiring planner lock: ${LOCK_FILE}`);
+          sleepSyncMs(25);
+        } else {
+          throw err;
+        }
+      }
+    }
+    this._lockDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this._lockDepth -= 1;
+      try {
+        fs.unlinkSync(LOCK_FILE);
+      } catch {}
+    }
   }
 
   ensureInitialized() {
@@ -1056,18 +1441,32 @@ class PlannerStore {
       tasks: Array.isArray(raw.tasks) ? raw.tasks.map((t) => normalizeTask(t, this.lang)) : [],
       events: Array.isArray(raw.events) ? raw.events.map((e) => normalizeEvent(e, this.lang)) : [],
       stickies: Array.isArray(raw.stickies) ? raw.stickies.map((s, i) => normalizeSticky(s, i, this.lang)) : [],
+      archivedTasks: Array.isArray(raw.archivedTasks)
+        ? raw.archivedTasks.map((t) => ({
+            ...normalizeTask(t, this.lang),
+            archivedAt: t.archivedAt || t.completedAt || t.updatedAt || new Date().toISOString(),
+          }))
+        : [],
+      archivedEvents: Array.isArray(raw.archivedEvents)
+        ? raw.archivedEvents.map((e) => ({
+            ...normalizeEvent(e, this.lang),
+            archivedAt: e.archivedAt || new Date().toISOString(),
+          }))
+        : [],
     };
   }
 
   enrichWithRuntimeTelemetry(state) {
     const refDate = todayIsoDate();
+    const tasksById = new Map((state.tasks || []).map((t) => [t.id, t]));
     const tasksWithDrift = (state.tasks || []).map((t) => ({
       ...t,
-      drift: computeTaskDrift(t, refDate),
+      drift: computeTaskDrift(t, refDate, tasksById),
     }));
-    const driftCounts = { overdue: 0, behind_schedule: 0, at_risk: 0, on_track: 0, unscheduled: 0, completed: 0 };
+    const driftCounts = { overdue: 0, behind_schedule: 0, at_risk: 0, on_track: 0, unscheduled: 0, completed: 0, blocked: 0 };
     for (const t of tasksWithDrift) {
       if (t.drift.status in driftCounts) driftCounts[t.drift.status] += 1;
+      if (t.drift.blocked) driftCounts.blocked += 1;
     }
     return {
       ...state,
@@ -1075,6 +1474,7 @@ class PlannerStore {
       scheduleHealth: driftCounts,
       nextAction: pickNextAction(state, refDate),
       calendarIcsPath: CALENDAR_ICS,
+      archiveMdPath: ARCHIVE_MD,
     };
   }
 
@@ -1093,6 +1493,9 @@ class PlannerStore {
     fs.writeFileSync(EVENTS_MD, eventsMd, "utf8");
     fs.writeFileSync(STICKIES_MD, stickiesMd, "utf8");
     fs.writeFileSync(CALENDAR_ICS, icsContent, "utf8");
+    if ((state.archivedTasks && state.archivedTasks.length > 0) || (state.archivedEvents && state.archivedEvents.length > 0) || fs.existsSync(ARCHIVE_MD)) {
+      fs.writeFileSync(ARCHIVE_MD, renderArchiveMarkdown(state, this.lang), "utf8");
+    }
 
     state.markdownHashes = {
       summary: sha256(summaryMd),
@@ -1108,29 +1511,225 @@ class PlannerStore {
   }
 
   saveState(nextState, updatedBy = "desktop-ui", options = {}) {
-    this.isWriting = true;
-    this.lastWriteTs = Date.now();
-    try {
-      const normalized = this.normalizeFullState({
-        ...nextState,
-        updatedAt: new Date().toISOString(),
-        updatedBy,
+    return this.withLock(() => {
+      this.isWriting = true;
+      this.lastWriteTs = Date.now();
+      try {
+        const normalized = this.normalizeFullState({
+          ...nextState,
+          updatedAt: new Date().toISOString(),
+          updatedBy,
+        });
+
+        reconcileHudStickies(normalized, this.lang, todayIsoDate(), Boolean(options.stickyEditedFirst));
+        this.writeMirrorsAndHashes(normalized);
+
+        this.state = normalized;
+        const tmpFile = `${DATA_FILE}.tmp`;
+        fs.writeFileSync(tmpFile, JSON.stringify(normalized, null, 2), "utf8");
+        fs.renameSync(tmpFile, DATA_FILE);
+        return this.enrichWithRuntimeTelemetry(normalized);
+      } finally {
+        this.lastWriteTs = Date.now();
+        setTimeout(() => {
+          this.isWriting = false;
+        }, 350);
+      }
+    });
+  }
+
+  rebalanceSchedule({ project = "", maxPerDay = 2, bufferDays = 2, includeAtRisk = false, dryRun = false } = {}) {
+    return this.withLock(() => {
+      const refDate = todayIsoDate();
+      const state = this.readFromDisk();
+      const maxCap = Math.max(1, Number(maxPerDay) || 2);
+      const buffer = Math.max(1, Number(bufferDays) || 2);
+      const tasksById = new Map(state.tasks.map((t) => [t.id, t]));
+
+      const openTasks = state.tasks.filter((t) => {
+        if (t.completed) return false;
+        if (project && (t.project || "").toLowerCase() !== project.toLowerCase()) return false;
+        return true;
       });
 
-      reconcileHudStickies(normalized, this.lang, todayIsoDate(), Boolean(options.stickyEditedFirst));
-      this.writeMirrorsAndHashes(normalized);
+      const sortedBase = [...openTasks].sort((a, b) => {
+        const pDiff = (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9);
+        if (pDiff !== 0) return pDiff;
+        return (a.dueDate || "9999-99-99").localeCompare(b.dueDate || "9999-99-99");
+      });
+      const openSet = new Set(sortedBase.map((t) => t.id));
+      const visited = new Set();
+      const ordered = [];
+      const visit = (t) => {
+        if (visited.has(t.id)) return;
+        visited.add(t.id);
+        for (const depId of t.dependsOn || []) {
+          if (openSet.has(depId)) {
+            const depTask = tasksById.get(depId);
+            if (depTask) visit(depTask);
+          }
+        }
+        ordered.push(t);
+      };
+      for (const t of sortedBase) visit(t);
 
-      this.state = normalized;
-      const tmpFile = `${DATA_FILE}.tmp`;
-      fs.writeFileSync(tmpFile, JSON.stringify(normalized, null, 2), "utf8");
-      fs.renameSync(tmpFile, DATA_FILE);
-      return this.enrichWithRuntimeTelemetry(normalized);
-    } finally {
-      this.lastWriteTs = Date.now();
-      setTimeout(() => {
-        this.isWriting = false;
-      }, 350);
-    }
+      const dailySlots = new Map();
+      for (const t of state.tasks) {
+        if (t.completed || !t.dueDate) continue;
+        const d = computeTaskDrift(t, refDate, tasksById);
+        if (d.status === "on_track") {
+          dailySlots.set(t.dueDate, (dailySlots.get(t.dueDate) || 0) + 1);
+        }
+      }
+
+      const adjustments = [];
+      const nowIso = new Date().toISOString();
+      for (const task of ordered) {
+        const drift = computeTaskDrift(task, refDate, tasksById);
+        let maxDepDue = "";
+        for (const depId of task.dependsOn || []) {
+          const dep = tasksById.get(depId);
+          if (dep && !dep.completed && dep.dueDate && dep.dueDate > maxDepDue) maxDepDue = dep.dueDate;
+        }
+        const isDrifting =
+          drift.status === "overdue" ||
+          drift.status === "behind_schedule" ||
+          (includeAtRisk && drift.status === "at_risk");
+        const violatesDepOrder = Boolean(maxDepDue && (!task.dueDate || task.dueDate <= maxDepDue));
+        if (!isDrifting && !violatesDepOrder) continue;
+
+        const openSubEffort =
+          task.subtasks.length > 0
+            ? task.subtasks
+                .filter((s) => !s.done)
+                .reduce((acc, s) => acc + (Number(s.weight) > 0 ? Number(s.weight) : 1), 0)
+            : 1;
+        const minHealthyWindow = drift.progress < 40 ? 4 : 2;
+        const durationDays = Math.max(minHealthyWindow, Math.ceil(openSubEffort / 2) + buffer);
+        const newStart = maxDepDue && maxDepDue > refDate ? maxDepDue : refDate;
+        let candidateDue = addDaysIso(newStart, durationDays);
+
+        while ((dailySlots.get(candidateDue) || 0) >= maxCap) {
+          candidateDue = addDaysIso(candidateDue, 1);
+        }
+        if (task.startDate === newStart && task.dueDate === candidateDue) continue;
+
+        adjustments.push({
+          taskId: task.id,
+          title: task.title,
+          previousStartDate: task.startDate,
+          previousDueDate: task.dueDate,
+          newStartDate: newStart,
+          newDueDate: candidateDue,
+          reason: violatesDepOrder && !isDrifting ? "dependency_shift" : drift.status,
+        });
+        task.startDate = newStart;
+        task.dueDate = candidateDue;
+        task.updatedAt = nowIso;
+        dailySlots.set(candidateDue, (dailySlots.get(candidateDue) || 0) + 1);
+      }
+
+      const finalState = !dryRun && adjustments.length > 0 ? this.saveState(state, "mcp-rebalance") : this.enrichWithRuntimeTelemetry(state);
+      return {
+        status: dryRun ? "dry_run" : "rebalanced",
+        referenceDate: refDate,
+        adjustedCount: adjustments.length,
+        adjustments,
+        nextAction: pickNextAction(finalState, refDate, project),
+      };
+    });
+  }
+
+  archiveCompleted({ olderThanDays = 0, project = "", rollRecurring = true } = {}) {
+    return this.withLock(() => {
+      const refDate = todayIsoDate();
+      const state = this.readFromDisk();
+      const minAge = Math.max(0, Number(olderThanDays) || 0);
+      const nowIso = new Date().toISOString();
+      const remainingTasks = [];
+      const removedIds = new Set();
+      let archivedTasksCount = 0;
+      let rolledRecurringTasksCount = 0;
+
+      for (const task of state.tasks) {
+        if (!task.completed || (project && (task.project || "").toLowerCase() !== project.toLowerCase())) {
+          remainingTasks.push(task);
+          continue;
+        }
+        const doneDate = (task.completedAt || task.updatedAt || refDate).slice(0, 10);
+        const age = daysBetween(doneDate, refDate) ?? 0;
+        if (minAge > 0 && age < minAge) {
+          remainingTasks.push(task);
+          continue;
+        }
+        state.archivedTasks.unshift({
+          ...task,
+          id: task.recurrence && rollRecurring ? `${task.id}_cycle_${doneDate}` : task.id,
+          archivedAt: nowIso,
+        });
+        archivedTasksCount += 1;
+
+        if (task.recurrence && rollRecurring) {
+          remainingTasks.push({
+            ...task,
+            completed: false,
+            completedAt: "",
+            manualProgress: 0,
+            startDate: task.startDate ? advanceDateByRecurrence(task.startDate, task.recurrence) : refDate,
+            dueDate: task.dueDate ? advanceDateByRecurrence(task.dueDate, task.recurrence) : "",
+            subtasks: task.subtasks.map((s) => ({ ...s, done: false })),
+            updatedAt: nowIso,
+          });
+          rolledRecurringTasksCount += 1;
+        } else {
+          removedIds.add(task.id);
+        }
+      }
+
+      state.tasks = remainingTasks.map((t) => ({
+        ...t,
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.filter((depId) => !removedIds.has(depId)) : [],
+      }));
+      if (removedIds.size > 0) {
+        state.stickies = state.stickies.filter((s) => !removedIds.has(s.linkedTaskId));
+      }
+
+      const remainingEvents = [];
+      let archivedEventsCount = 0;
+      for (const ev of state.events) {
+        if (!ev.completed || (project && (ev.course || "").toLowerCase() !== project.toLowerCase())) {
+          remainingEvents.push(ev);
+          continue;
+        }
+        const evAge = daysBetween(ev.endDate || ev.date, refDate) ?? 0;
+        if (minAge > 0 && evAge < minAge) {
+          remainingEvents.push(ev);
+          continue;
+        }
+        state.archivedEvents.unshift({ ...ev, archivedAt: nowIso });
+        archivedEventsCount += 1;
+        if (ev.recurrence && rollRecurring) {
+          remainingEvents.push({
+            ...ev,
+            completed: false,
+            date: advanceDateByRecurrence(ev.date, ev.recurrence),
+            endDate: ev.endDate ? advanceDateByRecurrence(ev.endDate, ev.recurrence) : "",
+          });
+        }
+      }
+      state.events = remainingEvents;
+
+      const saved = this.saveState(state, "mcp-archive");
+      fs.writeFileSync(ARCHIVE_MD, renderArchiveMarkdown(saved, this.lang), "utf8");
+      return {
+        status: "archived",
+        archiveFile: ARCHIVE_MD,
+        archivedTasksCount,
+        rolledRecurringTasksCount,
+        archivedEventsCount,
+        activeTasksRemaining: saved.tasks.length,
+      };
+    });
   }
 
   startWatching() {
@@ -1139,7 +1738,7 @@ class PlannerStore {
       this.watcher = fs.watch(PLANNER_DIR, { persistent: true }, (_eventType, filename) => {
         if (!filename) return;
         if (this.isWriting || Date.now() - this.lastWriteTs < 450) return;
-        if (filename.endsWith(".tmp") || filename.endsWith(".ics")) return;
+        if (filename.endsWith(".tmp") || filename.endsWith(".ics") || filename.endsWith(".lock")) return;
 
         clearTimeout(this.debounceTimer);
         this.debounceTimer = setTimeout(() => {
@@ -1209,6 +1808,7 @@ module.exports = {
   TASKS_MD,
   EVENTS_MD,
   STICKIES_MD,
+  ARCHIVE_MD,
   CALENDAR_ICS,
   ACTIVE_LANG,
   PlannerStore,
