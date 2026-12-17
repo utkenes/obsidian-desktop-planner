@@ -16,7 +16,7 @@ const {
 } = require(path.join(__dirname, "..", "src", "main", "store.js"));
 
 const SERVER_NAME = "obsidian-planner";
-const SERVER_VERSION = "2.0.0";
+const SERVER_VERSION = "2.1.0";
 const store = new PlannerStore();
 
 function respond(id, result) {
@@ -43,7 +43,7 @@ const tools = [
     inputSchema: {
       type: "object",
       properties: {
-        filter: { type: "string", enum: ["all", "open_only", "completed_only", "drift_only"], default: "all" },
+        filter: { type: "string", enum: ["all", "open_only", "completed_only", "drift_only", "blocked_only", "ready_only"], default: "all" },
         project: { type: "string", description: "Optional project slug filter" },
       },
       additionalProperties: false,
@@ -64,9 +64,12 @@ const tools = [
         priority: { type: "string", enum: ["urgent", "high", "medium", "low"] },
         startDate: { type: "string", description: "YYYY-MM-DD" },
         dueDate: { type: "string", description: "YYYY-MM-DD" },
+        recurrence: { type: "string", enum: ["daily", "weekly", "biweekly", "monthly"] },
+        dependsOn: { type: "array", items: { type: "string" }, description: "Prerequisite task IDs" },
+        wikiLink: { type: "string", description: "Obsidian note path or [[Wikilink]]" },
         completed: { type: "boolean" },
         manualProgress: { type: "integer", minimum: 0, maximum: 100 },
-        sessionNote: { type: "string", description: "Session checkpoint summary for next agent turn" },
+        sessionNote: { type: "string", description: "Session checkpoint summary for next agent turn (appended to sessionHistory)" },
         pinToHud: { type: "boolean", description: "Mirror task to floating Desktop HUD sticky widget" },
         subtasks: {
           type: "array",
@@ -76,6 +79,7 @@ const tools = [
               id: { type: "string" },
               title: { type: "string" },
               done: { type: "boolean" },
+              weight: { type: "number", minimum: 0.1, description: "Effort weight (default 1)" },
             },
             required: ["title"],
           },
@@ -114,6 +118,7 @@ const tools = [
         subtaskId: { type: "string" },
         subtaskTitle: { type: "string" },
         done: { type: "boolean" },
+        weight: { type: "number", minimum: 0.1, description: "Optional effort weight when adding a subtask" },
       },
       required: ["taskId", "action"],
       additionalProperties: false,
@@ -132,6 +137,7 @@ const tools = [
         date: { type: "string" },
         endDate: { type: "string" },
         time: { type: "string" },
+        recurrence: { type: "string", enum: ["daily", "weekly", "biweekly", "monthly"] },
         notes: { type: "string" },
         completed: { type: "boolean" },
       },
@@ -176,6 +182,36 @@ const tools = [
     inputSchema: {
       type: "object",
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "planner_rebalance_schedule",
+    description:
+      "Automatically reschedule overdue/behind_schedule tasks in topological dependency order (dependsOn), respecting daily slot capacity and shifting dependent task windows.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string", description: "Optional project slug filter" },
+        maxPerDay: { type: "integer", minimum: 1, default: 2 },
+        bufferDays: { type: "integer", minimum: 1, default: 2 },
+        includeAtRisk: { type: "boolean", default: false },
+        dryRun: { type: "boolean", default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "planner_archive_completed",
+    description:
+      "Move completed tasks/events into ARCHIVE.md (ARSIV.md) with their full sessionHistory trail, and automatically roll recurring tasks/events forward to their next cycle.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        olderThanDays: { type: "integer", minimum: 0, default: 0 },
+        project: { type: "string" },
+        rollRecurring: { type: "boolean", default: true },
+      },
       additionalProperties: false,
     },
   },
@@ -254,6 +290,10 @@ function callTool(name, args = {}) {
       else if (args.filter === "completed_only") tasks = tasks.filter((t) => t.completed);
       else if (args.filter === "drift_only") {
         tasks = tasks.filter((t) => ["overdue", "behind_schedule", "at_risk"].includes(t.drift?.status));
+      } else if (args.filter === "blocked_only") {
+        tasks = tasks.filter((t) => Boolean(t.drift?.blocked));
+      } else if (args.filter === "ready_only") {
+        tasks = tasks.filter((t) => !t.completed && !t.drift?.blocked);
       }
 
       const total = state.tasks.length;
@@ -308,7 +348,13 @@ function callTool(name, args = {}) {
 
       if (args.action === "add") {
         if (!args.subtaskTitle) return errRes("subtaskTitle is required for action='add'.");
-        task.subtasks.push({ id: makeId("sub"), title: args.subtaskTitle, done: Boolean(args.done) });
+        const w = Number(args.weight);
+        task.subtasks.push({
+          id: makeId("sub"),
+          title: args.subtaskTitle,
+          done: Boolean(args.done),
+          weight: Number.isFinite(w) && w > 0 ? w : 1,
+        });
       } else if (args.action === "set_done") {
         const sub = task.subtasks.find(
           (s) =>
@@ -374,10 +420,23 @@ function callTool(name, args = {}) {
       });
     }
 
+    if (name === "planner_rebalance_schedule") {
+      return ok(store.rebalanceSchedule(args));
+    }
+
+    if (name === "planner_archive_completed") {
+      return ok(store.archiveCompleted(args));
+    }
+
     if (name === "planner_delete_item") {
       const state = store.getState();
       if (args.kind === "task") {
-        state.tasks = state.tasks.filter((t) => t.id !== args.id);
+        state.tasks = state.tasks
+          .filter((t) => t.id !== args.id)
+          .map((t) => ({
+            ...t,
+            dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.filter((depId) => depId !== args.id) : [],
+          }));
         state.stickies = state.stickies.filter((s) => s.linkedTaskId !== args.id);
       } else if (args.kind === "event") {
         state.events = state.events.filter((e) => e.id !== args.id);
@@ -396,13 +455,16 @@ function callTool(name, args = {}) {
 
 // Console / Git-Hook CLI Mode (`node mcp/obsidian-planner-mcp.mjs status | checkpoint ...`)
 const cliArgs = process.argv.slice(2);
-if (cliArgs.length > 0 && ["status", "checkpoint"].includes(cliArgs[0])) {
+if (cliArgs.length > 0 && ["status", "checkpoint", "rebalance", "archive"].includes(cliArgs[0])) {
   const cmd = cliArgs[0];
   const flags = {};
   for (let i = 1; i < cliArgs.length; i++) {
     const a = cliArgs[i];
     if (a === "--complete-next") flags.completeNextStep = true;
     else if (a === "--pin-hud") flags.pinToHud = true;
+    else if (a === "--dry-run") flags.dryRun = true;
+    else if (a === "--include-at-risk") flags.includeAtRisk = true;
+    else if (a === "--no-roll-recurring") flags.noRollRecurring = true;
     else if (a.startsWith("--") && cliArgs[i + 1] && !cliArgs[i + 1].startsWith("--")) {
       flags[a.slice(2)] = cliArgs[++i];
     }
@@ -423,6 +485,22 @@ if (cliArgs.length > 0 && ["status", "checkpoint"].includes(cliArgs[0])) {
     });
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
     if (res.error) process.exitCode = 1;
+  } else if (cmd === "rebalance") {
+    const res = store.rebalanceSchedule({
+      project: flags.project || "",
+      maxPerDay: flags["max-per-day"] !== undefined ? Number(flags["max-per-day"]) : 2,
+      bufferDays: flags["buffer-days"] !== undefined ? Number(flags["buffer-days"]) : 2,
+      includeAtRisk: Boolean(flags.includeAtRisk),
+      dryRun: Boolean(flags.dryRun),
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } else if (cmd === "archive") {
+    const res = store.archiveCompleted({
+      olderThanDays: flags["older-than"] !== undefined ? Number(flags["older-than"]) : 0,
+      project: flags.project || "",
+      rollRecurring: !flags.noRollRecurring,
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   }
   process.exit();
 }
