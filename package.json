@@ -1,7 +1,7 @@
 {
   "name": "obsidian-planlayici",
   "productName": "Obsidian Planlayıcı — Canlı Ajan Kokpiti & Masaüstü HUD",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "AI ajan oturum çapası, takvim sapma bekçisi (Schedule Drift Guard), .ics gerçek takvim akışı, çift yönlü Obsidian senkronizasyonu ve Canlı Masaüstü HUD yapışkan widget'ları içeren Windows masaüstü kokpiti.",
   "main": "src/main/main.js",
   "scripts": {

@@ -28,10 +28,12 @@ Stop losing AI agent roadmaps in the **"Chat Graveyard"**.
 
 ## 🤖 Built-in MCP Server & Console / Git-Hook CLI (`mcp/obsidian-planner-mcp.mjs`)
 
-### MCP Tools Exposed (`v2.0.0`)
-- `planner_get_overview` — Returns `scheduleHealth`, `nextAction` (session anchor), `calendarIcsPath`, tasks (with `drift`), deadlines, and HUD stickies.
-- `planner_session_checkpoint` — **One-call agent/commit trigger**: completes a subtask (by name or `completeNextStep: true`), saves `sessionNote`, updates the live Desktop HUD bar, and returns the next step.
-- `planner_upsert_task` — Supports `project`, `startDate`, `dueDate`, `sessionNote`, `pinToHud`, and `%0–%100` `subtasks`.
+### MCP Tools Exposed (`v2.1.0`)
+- `planner_get_overview` — Returns `scheduleHealth` (including `blocked`), DAG-aware `nextAction` (session anchor), `calendarIcsPath`, tasks (with `drift`, `dependsOn`, `wikiLink`, `sessionHistory`), deadlines, and HUD stickies.
+- `planner_session_checkpoint` — **One-call agent/commit trigger**: completes a subtask (by name or `completeNextStep: true`), appends `sessionNote` to `sessionHistory`, updates the live Desktop HUD bar, and returns the next unblocked step.
+- `planner_rebalance_schedule` — **Topological auto-rescheduler**: shifts `overdue` / `behind_schedule` tasks forward within daily slot capacity (`maxPerDay`) and cascades dependent (`dependsOn`) task windows.
+- `planner_archive_completed` — Moves completed tasks/events into `ARSIV.md` / `ARCHIVE.md` with full `sessionHistory` logs and rolls recurring (`daily`/`weekly`/`biweekly`/`monthly`, RFC 5545 `RRULE`) items to their next cycle.
+- `planner_upsert_task` — Supports `project`, `startDate`, `dueDate`, `recurrence`, `dependsOn`, `wikiLink` (`[[Wikilink]]`), `sessionNote`, `pinToHud`, and weighted (`weight`) `%0–%100` `subtasks`.
 - `planner_manage_subtask` / `planner_upsert_event` / `planner_upsert_sticky` / `planner_export_calendar` / `planner_delete_item`.
 
 ### Console & Git Post-Commit CLI Trigger
