@@ -22,11 +22,22 @@ let fullState = { tasks: [], stickies: [] };
 let currentSticky = null;
 let typingTimer = null;
 
+function parseWeightedSubInput(raw) {
+  const trimmed = String(raw || "").trim();
+  const m = trimmed.match(/^(.+?)\s*@(\d+(?:\.\d+)?)$/);
+  if (m) {
+    const w = Number(m[2]);
+    return { title: m[1].trim(), done: false, weight: Number.isFinite(w) && w > 0 ? w : 1 };
+  }
+  return { title: trimmed, done: false, weight: 1 };
+}
+
 function computeProgress(st) {
   const subs = Array.isArray(st.subtasks) ? st.subtasks : [];
   if (subs.length > 0) {
-    const done = subs.filter((s) => s.done).length;
-    return Math.round((done / subs.length) * 100);
+    const totalW = subs.reduce((a, s) => a + (Number(s.weight) > 0 ? Number(s.weight) : 1), 0);
+    const doneW = subs.reduce((a, s) => a + (s.done ? (Number(s.weight) > 0 ? Number(s.weight) : 1) : 0), 0);
+    return totalW > 0 ? Math.round((doneW / totalW) * 100) : 0;
   }
   return Math.max(0, Math.min(100, Number(st.manualProgress || 0)));
 }
@@ -70,7 +81,8 @@ function renderSticky() {
         : d.daysRemaining === 0
         ? " • BUGÜN!"
         : ` • ${d.daysRemaining}g kaldı`;
-    document.getElementById("hudDriftText").textContent = `${DRIFT_TEXT[d.status] || "🟢 Takvimde"}${remStr}`;
+    const blockedStr = d.blocked ? " • 🔒 Ön Koşul Bekliyor" : "";
+    document.getElementById("hudDriftText").textContent = `${DRIFT_TEXT[d.status] || "🟢 Takvimde"}${remStr}${blockedStr}`;
 
     const nextOpen = (currentSticky.subtasks || []).find((s) => !s.done);
     document.getElementById("hudNextStep").textContent = nextOpen
@@ -131,10 +143,11 @@ function renderSticky() {
         highlightCls = "next-highlight";
         firstOpenHighlighted = true;
       }
+      const wLabel = s.weight && Number(s.weight) !== 1 ? ` (w:${s.weight})` : "";
       return `
       <div class="sub-row ${highlightCls}">
         <input type="checkbox" data-sub-toggle="${s.id}" ${s.done ? "checked" : ""} />
-        <span class="sub-title ${s.done ? "done" : ""}">${escapeHtml(s.title)}</span>
+        <span class="sub-title ${s.done ? "done" : ""}">${escapeHtml(s.title)}${escapeHtml(wLabel)}</span>
         <button class="sub-remove" data-sub-del="${s.id}" title="Çıkar">✕</button>
       </div>`;
     })
@@ -217,10 +230,10 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   const addSub = () => {
     const inp = document.getElementById("newSubInput");
-    const title = inp.value.trim();
-    if (!title || !currentSticky) return;
+    const raw = inp.value.trim();
+    if (!raw || !currentSticky) return;
     inp.value = "";
-    const subs = [...(currentSticky.subtasks || []), { title, done: false }];
+    const subs = [...(currentSticky.subtasks || []), parseWeightedSubInput(raw)];
     savePatch({ subtasks: subs });
   };
 

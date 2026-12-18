@@ -1,4 +1,4 @@
-let appState = { tasks: [], events: [], stickies: [], scheduleHealth: {}, nextAction: null };
+let appState = { tasks: [], events: [], stickies: [], archivedTasks: [], archivedEvents: [], scheduleHealth: {}, dependencyCycles: [], nextAction: null };
 let activeTab = "tasks";
 let taskFilter = "all";
 let eventFilter = "all";
@@ -33,11 +33,29 @@ function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
+const RECURRENCE_LABELS = {
+  daily: "Günlük",
+  weekly: "Haftalık",
+  biweekly: "2 Haftada Bir",
+  monthly: "Aylık",
+};
+
+function parseWeightedSubInput(raw) {
+  const trimmed = String(raw || "").trim();
+  const m = trimmed.match(/^(.+?)\s*@(\d+(?:\.\d+)?)$/);
+  if (m) {
+    const w = Number(m[2]);
+    return { title: m[1].trim(), done: false, weight: Number.isFinite(w) && w > 0 ? w : 1 };
+  }
+  return { title: trimmed, done: false, weight: 1 };
+}
+
 function computeProgress(item) {
   const subs = Array.isArray(item.subtasks) ? item.subtasks : [];
   if (subs.length > 0) {
-    const done = subs.filter((s) => s.done).length;
-    return Math.round((done / subs.length) * 100);
+    const totalW = subs.reduce((a, s) => a + (Number(s.weight) > 0 ? Number(s.weight) : 1), 0);
+    const doneW = subs.reduce((a, s) => a + (s.done ? (Number(s.weight) > 0 ? Number(s.weight) : 1) : 0), 0);
+    return totalW > 0 ? Math.round((doneW / totalW) * 100) : 0;
   }
   if (item.completed) return 100;
   return Math.max(0, Math.min(100, Number(item.manualProgress || 0)));
@@ -63,27 +81,39 @@ function remainingInfo(dateStr) {
   return { text: `${diff} gün kaldı`, cls: "countdown-safe" };
 }
 
-function flashSyncBadge(source) {
+function flashSyncBadge(source, customMessage = "") {
   const badge = document.getElementById("syncBadge");
   if (!badge) return;
   badge.classList.add("flash");
   const isAgent = ["obsidian-markdown", "json-sync", "mcp-agent", "agent-checkpoint"].includes(source);
-  badge.innerHTML = `<span class="sync-dot"></span> ${
-    isAgent ? "AI Ajan / Obsidian Güncelledi ✓" : "Obsidian & .ics Senkronlandı ✓"
-  }`;
+  const msg =
+    customMessage ||
+    (isAgent ? "AI Ajan / Obsidian Güncelledi ✓" : "Obsidian & .ics Senkronlandı ✓");
+  badge.innerHTML = `<span class="sync-dot"></span> ${escapeHtml(msg)}`;
   setTimeout(() => {
     badge.classList.remove("flash");
     badge.innerHTML = `<span class="sync-dot"></span> Obsidian & AI Canlı Senkron`;
-  }, 1900);
+  }, 2400);
 }
 
 function renderAll() {
   renderAnchorBanner();
   renderKPIs();
+  renderTaskIdDatalist();
   renderTasks();
   renderEvents();
   renderCalendar();
   renderStickies();
+  renderArchive();
+}
+
+function renderTaskIdDatalist() {
+  const dl = document.getElementById("openTaskIdsList");
+  if (!dl) return;
+  dl.innerHTML = (appState.tasks || [])
+    .filter((t) => !t.completed)
+    .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.title)}</option>`)
+    .join("");
 }
 
 function renderAnchorBanner() {
@@ -158,6 +188,8 @@ function renderKPIs() {
   document.getElementById("navCountTasks").textContent = openTasks;
   document.getElementById("navCountEvents").textContent = events.filter((e) => !e.completed).length;
   document.getElementById("navCountStickies").textContent = stickies.length;
+  const navArch = document.getElementById("navCountArchive");
+  if (navArch) navArch.textContent = (appState.archivedTasks || []).length;
 
   document.getElementById("overallPctText").textContent = `%${avgPct}`;
   document.getElementById("overallPctBar").style.width = `${avgPct}%`;
@@ -225,6 +257,8 @@ function renderTasks() {
   else if (taskFilter === "done") list = list.filter((t) => t.completed);
   else if (taskFilter === "drift") {
     list = list.filter((t) => ["overdue", "behind_schedule", "at_risk"].includes(t.drift?.status));
+  } else if (taskFilter === "blocked") {
+    list = list.filter((t) => Boolean(t.drift?.blocked));
   } else if (taskFilter === "hud") {
     list = list.filter((t) => Boolean(t.pinToHud));
   }
@@ -273,23 +307,62 @@ function renderTasks() {
         drift.driftPercent > 0 ? ` (-%${drift.driftPercent})` : ""
       }</span>`;
 
+      const tasksById = new Map((appState.tasks || []).map((t) => [t.id, t]));
+      const blockedTitles = (drift.blockedBy || []).map((id) => tasksById.get(id)?.title || id);
+      const blockedBadge = drift.blocked
+        ? `<span class="badge badge-blocked" title="Ön koşul tamamlanana kadar sıradaki aksiyondan atlanır">🔒 Ön Koşul: ${escapeHtml(
+            blockedTitles.join(", ")
+          )}</span>`
+        : "";
+      const cycleBadge = drift.cycleDetected
+        ? `<span class="badge badge-cycle">⚠️ Döngüsel Bağımlılık!</span>`
+        : "";
+      const recurBadge = task.recurrence
+        ? `<span class="badge badge-recur">🔁 ${escapeHtml(RECURRENCE_LABELS[task.recurrence] || task.recurrence)}</span>`
+        : "";
+      const wikiBadge = task.wikiLink
+        ? `<button type="button" class="badge badge-wikilink" data-action="open-wikilink" data-task="${task.id}" title="Obsidian içinde aç">🔗 [[${escapeHtml(
+            task.wikiLink
+          )}]]</button>`
+        : "";
+
       const expectedMarker =
         !task.completed && drift.expectedProgress !== null && drift.expectedProgress > 0
           ? `<div class="expected-marker" style="left:${Math.min(99, drift.expectedProgress)}%" title="Bugün itibarıyla beklenen takvim ilerlemesi: %${drift.expectedProgress}"></div>`
           : "";
 
       const subtasksHtml = subs
-        .map(
-          (sub) => `
+        .map((sub) => {
+          const wChip = sub.weight && Number(sub.weight) !== 1 ? `<span class="weight-chip">w:${escapeHtml(sub.weight)}</span>` : "";
+          return `
           <div class="subtask-item">
             <input type="checkbox" class="chk" data-action="toggle-sub" data-task="${task.id}" data-sub="${sub.id}" ${
             sub.done ? "checked" : ""
           } />
-            <span class="subtask-text ${sub.done ? "done" : ""}">${escapeHtml(sub.title)}</span>
+            <span class="subtask-text ${sub.done ? "done" : ""}">${escapeHtml(sub.title)}${wChip}</span>
             <button class="sub-del-btn" data-action="del-sub" data-task="${task.id}" data-sub="${sub.id}" title="Alt görevi çıkar">✕</button>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
+
+      const historyEntries = Array.isArray(task.sessionHistory) ? task.sessionHistory : [];
+      const historyDrawerHtml =
+        historyEntries.length > 1
+          ? `<details class="history-drawer">
+               <summary>🕓 Oturum Geçmişi (${historyEntries.length} kayıt)</summary>
+               <ul class="history-list">
+                 ${[...historyEntries]
+                   .reverse()
+                   .map(
+                     (h) =>
+                       `<li><span class="history-ts">${escapeHtml(String(h.at || "").slice(0, 16).replace("T", " "))}</span> — ${escapeHtml(
+                         h.note
+                       )}</li>`
+                   )
+                   .join("")}
+               </ul>
+             </details>`
+          : "";
 
       const manualSliderHtml =
         subs.length === 0
@@ -319,6 +392,11 @@ function renderTasks() {
                 <span class="badge ${pri.cls}">${pri.label}</span>
                 <span class="badge">🏷️ ${escapeHtml(task.category || "Genel")}</span>
                 ${dueBadge}
+                ${recurBadge}
+                ${blockedBadge}
+                ${cycleBadge}
+                ${wikiBadge}
+                <span class="badge" style="opacity:0.65;" title="Görev ID (dependsOn için kullanabilirsiniz)">#${escapeHtml(task.id)}</span>
               </div>
             </div>
           </div>
@@ -337,6 +415,7 @@ function renderTasks() {
             task.sessionNote || ""
           )}" placeholder="Oturum çapası / Nerede kaldık notu ekle (AI ajanlar yeni oturumda burayı okur)..." />
         </div>
+        ${historyDrawerHtml}
 
         <div class="progress-row">
           <div class="progress-track">
@@ -350,7 +429,7 @@ function renderTasks() {
         <div class="subtasks-box">
           ${subtasksHtml}
           <div class="subtask-add-row">
-            <input type="text" placeholder="+ Yeni adım / alt görev ekle ve Enter'a bas..." data-sub-input="${task.id}" />
+            <input type="text" placeholder="+ Yeni alt görev ekle (efor için @ağırlık, örn: Model eğitimi@4) ve Enter'a bas..." data-sub-input="${task.id}" />
             <button class="btn-secondary" data-action="add-sub" data-task="${task.id}">+ Ekle</button>
           </div>
         </div>
@@ -391,6 +470,7 @@ function renderEvents() {
               <span class="badge">${typeBadge[ev.type] || ev.type}</span>
               ${ev.course ? `<span class="badge">📚 ${escapeHtml(ev.course)}</span>` : ""}
               <span class="badge">🗓️ ${escapeHtml(dateLabel)}</span>
+              ${ev.recurrence ? `<span class="badge badge-recur">🔁 ${escapeHtml(RECURRENCE_LABELS[ev.recurrence] || ev.recurrence)}</span>` : ""}
             </div>
             ${ev.notes ? `<div class="task-desc" style="margin-top:6px;">${escapeHtml(ev.notes)}</div>` : ""}
           </div>
@@ -496,6 +576,50 @@ function renderSelectedDayPanel() {
   }
 }
 
+function renderArchive() {
+  const container = document.getElementById("archiveContainer");
+  if (!container) return;
+  const archived = appState.archivedTasks || [];
+  if (archived.length === 0) {
+    container.innerHTML = `<div class="card" style="text-align:center; color:var(--text-muted); padding:32px;">Henüz arşivlenmiş görev yok. Tamamlanan görevleri "🗄️ Arşivle" butonuyla buraya taşıyabilirsin.</div>`;
+    return;
+  }
+
+  container.innerHTML = archived
+    .map((t) => {
+      const archDate = String(t.archivedAt || t.completedAt || t.updatedAt || "").slice(0, 10);
+      const projChip = t.project ? `<span class="proj-chip">[${escapeHtml(t.project)}]</span> ` : "";
+      const historyHtml =
+        Array.isArray(t.sessionHistory) && t.sessionHistory.length > 0
+          ? `<ul class="history-list" style="margin-top:8px;">
+               ${t.sessionHistory
+                 .map(
+                   (h) =>
+                     `<li><span class="history-ts">${escapeHtml(String(h.at || "").slice(0, 16).replace("T", " "))}</span> — ${escapeHtml(
+                       h.note
+                     )}</li>`
+                 )
+                 .join("")}
+             </ul>`
+          : "";
+      const subsHtml = (t.subtasks || [])
+        .map((s) => `<div style="font-size:12px; color:#94a3b8; margin-top:3px;">✓ ${escapeHtml(s.title)}</div>`)
+        .join("");
+
+      return `
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div style="font-weight:700; font-size:15px;">✅ ${projChip}${escapeHtml(t.title)}</div>
+          <span class="badge">🗄️ Arşivlendi: ${escapeHtml(archDate)}</span>
+        </div>
+        ${t.description ? `<div class="task-desc">${escapeHtml(t.description)}</div>` : ""}
+        ${subsHtml ? `<div style="margin-top:8px;">${subsHtml}</div>` : ""}
+        ${historyHtml}
+      </div>`;
+    })
+    .join("");
+}
+
 function renderStickies() {
   const grid = document.getElementById("stickiesGrid");
   const stickies = appState.stickies || [];
@@ -593,6 +717,32 @@ document.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("btnOpenIcs").addEventListener("click", () => window.plannerAPI.openCalendarIcs());
   document.getElementById("btnExportIcsTab").addEventListener("click", () => window.plannerAPI.openCalendarIcs());
 
+  document.getElementById("btnSyncDaily").addEventListener("click", async () => {
+    const { result, state } = await window.plannerAPI.syncDailyNote({ openAfterSync: true });
+    appState = state;
+    renderAll();
+    flashSyncBadge("ui-daily-sync", `Günlük Nota Aktarıldı (${result.focusItemsCount} adım) ✓`);
+  });
+
+  document.getElementById("btnRebalance").addEventListener("click", async () => {
+    const { result, state } = await window.plannerAPI.rebalanceSchedule({ skipWeekends: true, maxPerDay: 2, bufferDays: 2 });
+    appState = state;
+    renderAll();
+    flashSyncBadge("ui-rebalance", `${result.adjustedCount} görev iş günlerine dengelendi ✓`);
+  });
+
+  const runArchiveAction = async () => {
+    const { result, state } = await window.plannerAPI.archiveCompleted({ olderThanDays: 0, rollRecurring: true });
+    appState = state;
+    renderAll();
+    flashSyncBadge(
+      "ui-archive",
+      `${result.archivedTasksCount} görev arşivlendi${result.rolledRecurringTasksCount ? ` (${result.rolledRecurringTasksCount} rutin yenilendi)` : ""} ✓`
+    );
+  };
+  document.getElementById("btnArchiveCompleted").addEventListener("click", runArchiveAction);
+  document.getElementById("btnArchiveFromTab").addEventListener("click", runArchiveAction);
+
   // Oturum Çapası Kokpit Butonları
   document.getElementById("anchorBanner").addEventListener("click", async (e) => {
     const completeBtn = e.target.closest("[data-anchor-complete]");
@@ -651,6 +801,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     e.preventDefault();
     const editId = document.getElementById("taskEditId").value;
     const existing = editId ? appState.tasks.find((t) => t.id === editId) : null;
+    const rawDeps = document.getElementById("taskDependsOn").value.trim();
+    const dependsOn = rawDeps
+      ? rawDeps
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
     await window.plannerAPI.upsertTask({
       ...(existing || {}),
       id: editId || undefined,
@@ -660,6 +817,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       priority: document.getElementById("taskPriority").value,
       startDate: document.getElementById("taskStartDate").value || toDateStr(new Date()),
       dueDate: document.getElementById("taskDueDate").value,
+      recurrence: document.getElementById("taskRecurrence").value,
+      dependsOn,
+      wikiLink: document.getElementById("taskWikiLink").value.trim(),
       pinToHud: document.getElementById("taskPinToHud").checked,
       description: document.getElementById("taskDescription").value.trim(),
       sessionNote: document.getElementById("taskSessionNote").value.trim(),
@@ -711,9 +871,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (action === "add-sub") {
       const inp = tasksContainer.querySelector(`[data-sub-input="${taskId}"]`);
       if (inp && inp.value.trim()) {
-        const updatedSubs = [...(task.subtasks || []), { title: inp.value.trim(), done: false }];
+        const updatedSubs = [...(task.subtasks || []), parseWeightedSubInput(inp.value)];
         inp.value = "";
         await window.plannerAPI.upsertTask({ ...task, subtasks: updatedSubs });
+      }
+    } else if (action === "open-wikilink") {
+      if (task.wikiLink) {
+        await window.plannerAPI.openObsidianNote(task.wikiLink);
       }
     } else if (action === "del-task") {
       await window.plannerAPI.deleteTask(taskId);
@@ -725,6 +889,9 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.getElementById("taskPriority").value = task.priority || "medium";
       document.getElementById("taskStartDate").value = task.startDate || "";
       document.getElementById("taskDueDate").value = task.dueDate || "";
+      document.getElementById("taskRecurrence").value = task.recurrence || "";
+      document.getElementById("taskDependsOn").value = (task.dependsOn || []).join(", ");
+      document.getElementById("taskWikiLink").value = task.wikiLink || "";
       document.getElementById("taskPinToHud").checked = Boolean(task.pinToHud);
       document.getElementById("taskDescription").value = task.description || "";
       document.getElementById("taskSessionNote").value = task.sessionNote || "";
@@ -762,7 +929,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const taskId = e.target.dataset.subInput;
       const task = appState.tasks.find((t) => t.id === taskId);
       if (task && e.target.value.trim()) {
-        const updatedSubs = [...(task.subtasks || []), { title: e.target.value.trim(), done: false }];
+        const updatedSubs = [...(task.subtasks || []), parseWeightedSubInput(e.target.value)];
         e.target.value = "";
         await window.plannerAPI.upsertTask({ ...task, subtasks: updatedSubs });
       }
@@ -793,6 +960,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       date: document.getElementById("eventDate").value,
       endDate: document.getElementById("eventEndDate").value,
       time: document.getElementById("eventTime").value || "23:59",
+      recurrence: document.getElementById("eventRecurrence").value,
       notes: document.getElementById("eventNotes").value.trim(),
     });
     eventForm.reset();
@@ -827,6 +995,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       document.getElementById("eventDate").value = ev.date || "";
       document.getElementById("eventEndDate").value = ev.endDate || "";
       document.getElementById("eventTime").value = ev.time || "23:59";
+      document.getElementById("eventRecurrence").value = ev.recurrence || "";
       document.getElementById("eventNotes").value = ev.notes || "";
       eventForm.classList.remove("hidden");
     }
@@ -887,7 +1056,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (action === "sticky-sub-add") {
       const inp = stickiesGrid.querySelector(`[data-sticky-sub-input="${id}"]`);
       if (inp && inp.value.trim()) {
-        const subs = [...(st.subtasks || []), { title: inp.value.trim(), done: false }];
+        const subs = [...(st.subtasks || []), parseWeightedSubInput(inp.value)];
         inp.value = "";
         await window.plannerAPI.upsertSticky({ ...st, subtasks: subs });
       }
@@ -910,7 +1079,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       const id = e.target.dataset.stickySubInput;
       const st = appState.stickies.find((s) => s.id === id);
       if (st && e.target.value.trim()) {
-        const subs = [...(st.subtasks || []), { title: e.target.value.trim(), done: false }];
+        const subs = [...(st.subtasks || []), parseWeightedSubInput(e.target.value)];
         e.target.value = "";
         await window.plannerAPI.upsertSticky({ ...st, subtasks: subs });
       }
