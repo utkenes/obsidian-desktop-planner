@@ -1,4 +1,4 @@
-# 💎 Obsidian Desktop Planner v2.0 — Live AI Agent Cockpit & Physical HUD (`MCP-Enabled`)
+# 💎 Obsidian Desktop Planner v2.2 — Live AI Agent Cockpit & Physical HUD (`MCP-Enabled`)
 
 Stop losing AI agent roadmaps in the **"Chat Graveyard"**.  
 **Obsidian Desktop Planner v2.0** is an Electron desktop cockpit & floating HUD widget engine that anchors your multi-session AI coding plans (**Claude Code, Cursor, Gemini CLI, Antigravity, Codex**) into **two-way Obsidian Markdown (`00-Planner/`)**, **mathematical Schedule Drift tracking**, **`.ics` mobile/desktop calendar feeds**, and **live color-shifting Windows Desktop HUD widgets**.
@@ -28,13 +28,14 @@ Stop losing AI agent roadmaps in the **"Chat Graveyard"**.
 
 ## 🤖 Built-in MCP Server & Console / Git-Hook CLI (`mcp/obsidian-planner-mcp.mjs`)
 
-### MCP Tools Exposed (`v2.1.0`)
-- `planner_get_overview` — Returns `scheduleHealth` (including `blocked`), DAG-aware `nextAction` (session anchor), `calendarIcsPath`, tasks (with `drift`, `dependsOn`, `wikiLink`, `sessionHistory`), deadlines, and HUD stickies.
+### MCP Tools Exposed (`v2.2.0`)
+- `planner_get_overview` — Returns `scheduleHealth` (including `blocked`), `dependencyCycles`, DAG-aware `nextAction` (session anchor), `calendarIcsPath`, tasks (with `drift`, `dependsOn`, `wikiLink`, `sessionHistory`), deadlines, and HUD stickies.
 - `planner_session_checkpoint` — **One-call agent/commit trigger**: completes a subtask (by name or `completeNextStep: true`), appends `sessionNote` to `sessionHistory`, updates the live Desktop HUD bar, and returns the next unblocked step.
-- `planner_rebalance_schedule` — **Topological auto-rescheduler**: shifts `overdue` / `behind_schedule` tasks forward within daily slot capacity (`maxPerDay`) and cascades dependent (`dependsOn`) task windows.
+- `planner_rebalance_schedule` — **Topological & Workday-aware auto-rescheduler**: shifts `overdue` / `behind_schedule` tasks forward within daily slot capacity (`maxPerDay`), supports `skipWeekends: true`, and cascades dependent (`dependsOn`) task windows.
+- `planner_sync_daily_note` — **Two-way Obsidian Daily Note bridge**: injects/refreshes a non-destructive fenced Daily Focus block inside today's Daily Note (`Daily Notes/` or `00-Daily/`) and reconciles `[x]` checkboxes checked inside the Daily Note back into the master plan.
 - `planner_archive_completed` — Moves completed tasks/events into `ARSIV.md` / `ARCHIVE.md` with full `sessionHistory` logs and rolls recurring (`daily`/`weekly`/`biweekly`/`monthly`, RFC 5545 `RRULE`) items to their next cycle.
 - `planner_upsert_task` — Supports `project`, `startDate`, `dueDate`, `recurrence`, `dependsOn`, `wikiLink` (`[[Wikilink]]`), `sessionNote`, `pinToHud`, and weighted (`weight`) `%0–%100` `subtasks`.
-- `planner_manage_subtask` / `planner_upsert_event` / `planner_upsert_sticky` / `planner_export_calendar` / `planner_delete_item`.
+- `planner_manage_subtask` (`add` | `set_done` | `update` | `remove`) / `planner_upsert_event` / `planner_upsert_sticky` / `planner_export_calendar` / `planner_delete_item`.
 
 ### Console & Git Post-Commit CLI Trigger
 Update your physical Desktop HUD directly from any terminal or `.git/hooks/post-commit`:
