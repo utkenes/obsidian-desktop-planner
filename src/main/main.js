@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, shell, screen } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
-const { PlannerStore, PLANNER_DIR, CALENDAR_ICS, makeId } = require("./store");
+const { PlannerStore, VAULT_ROOT, PLANNER_DIR, CALENDAR_ICS, makeId } = require("./store");
 
 let store;
 let mainWindow = null;
@@ -283,11 +283,57 @@ function registerIpcHandlers() {
 
   ipcMain.handle("planner:delete-task", (_e, taskId) => {
     const state = store.getState();
-    state.tasks = state.tasks.filter((t) => t.id !== taskId);
+    state.tasks = state.tasks
+      .filter((t) => t.id !== taskId)
+      .map((t) => ({
+        ...t,
+        dependsOn: Array.isArray(t.dependsOn) ? t.dependsOn.filter((depId) => depId !== taskId) : [],
+      }));
     state.stickies = state.stickies.filter((s) => s.linkedTaskId !== taskId);
     const saved = store.saveState(state, "ui-delete-task");
     broadcastState(saved, "ui-delete-task");
     return saved;
+  });
+
+  ipcMain.handle("planner:rebalance-schedule", (_e, options = {}) => {
+    const result = store.rebalanceSchedule(options);
+    const next = store.getState();
+    broadcastState(next, "ui-rebalance");
+    return { result, state: next };
+  });
+
+  ipcMain.handle("planner:archive-completed", (_e, options = {}) => {
+    const result = store.archiveCompleted(options);
+    const next = store.getState();
+    broadcastState(next, "ui-archive");
+    return { result, state: next };
+  });
+
+  ipcMain.handle("planner:sync-daily-note", async (_e, options = {}) => {
+    const result = store.syncDailyNote(options);
+    const next = store.getState();
+    broadcastState(next, "ui-daily-sync");
+    if (options.openAfterSync && result.dailyNoteFile) {
+      const relPath = path.relative(VAULT_ROOT, result.dailyNoteFile).replace(/\\/g, "/").replace(/\.md$/i, "");
+      const vaultName = path.basename(VAULT_ROOT);
+      try {
+        await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(relPath)}`);
+      } catch {
+        shell.showItemInFolder(result.dailyNoteFile);
+      }
+    }
+    return { result, state: next };
+  });
+
+  ipcMain.handle("planner:open-obsidian-note", async (_e, wikiTarget = "") => {
+    const cleanRel = String(wikiTarget || "00-Planner/PLANNER_OZET").replace(/^\[\[|\]\]$/g, "").trim();
+    const vaultName = path.basename(VAULT_ROOT);
+    try {
+      await shell.openExternal(`obsidian://open?vault=${encodeURIComponent(vaultName)}&file=${encodeURIComponent(cleanRel)}`);
+    } catch {
+      await shell.openPath(PLANNER_DIR);
+    }
+    return true;
   });
 
   ipcMain.handle("planner:upsert-event", (_e, evt) => {

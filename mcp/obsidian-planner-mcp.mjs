@@ -16,7 +16,7 @@ const {
 } = require(path.join(__dirname, "..", "src", "main", "store.js"));
 
 const SERVER_NAME = "obsidian-planner";
-const SERVER_VERSION = "2.1.0";
+const SERVER_VERSION = "2.2.0";
 const store = new PlannerStore();
 
 function respond(id, result) {
@@ -109,16 +109,17 @@ const tools = [
   },
   {
     name: "planner_manage_subtask",
-    description: "Add, complete/uncomplete, or remove a subtask inside a task and recalculate progress & drift.",
+    description: "Add, complete/uncomplete, rename/re-weight ('update'), or remove a subtask inside a task and recalculate progress & drift.",
     inputSchema: {
       type: "object",
       properties: {
         taskId: { type: "string" },
-        action: { type: "string", enum: ["add", "set_done", "remove"] },
+        action: { type: "string", enum: ["add", "set_done", "update", "remove"] },
         subtaskId: { type: "string" },
         subtaskTitle: { type: "string" },
+        newTitle: { type: "string", description: "New title when action='update'" },
         done: { type: "boolean" },
-        weight: { type: "number", minimum: 0.1, description: "Optional effort weight when adding a subtask" },
+        weight: { type: "number", minimum: 0.1, description: "Optional effort weight when adding or updating a subtask" },
       },
       required: ["taskId", "action"],
       additionalProperties: false,
@@ -196,7 +197,22 @@ const tools = [
         maxPerDay: { type: "integer", minimum: 1, default: 2 },
         bufferDays: { type: "integer", minimum: 1, default: 2 },
         includeAtRisk: { type: "boolean", default: false },
+        skipWeekends: { type: "boolean", default: false, description: "Avoid scheduling start or due dates on Saturday/Sunday" },
         dryRun: { type: "boolean", default: false },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "planner_sync_daily_note",
+    description:
+      "Inject or refresh a non-destructive two-way fenced Daily Focus block inside today's Obsidian Daily Note (Daily Notes/ or 00-Daily/), reconciling any [x] checkboxes checked inside the Daily Note back into the master plan.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        date: { type: "string", description: "YYYY-MM-DD (defaults to today)" },
+        dailyDir: { type: "string", description: "Relative folder inside vault (auto-detects Daily Notes, 00-Daily, Journal)" },
+        maxItems: { type: "integer", minimum: 1, default: 5 },
       },
       additionalProperties: false,
     },
@@ -305,6 +321,7 @@ function callTool(name, args = {}) {
         calendarIcsPath: CALENDAR_ICS,
         updatedAt: state.updatedAt,
         scheduleHealth: state.scheduleHealth,
+        dependencyCycles: state.dependencyCycles || [],
         nextAction: pickNextAction(state, undefined, args.project || ""),
         summary: {
           totalTasks: total,
@@ -363,6 +380,19 @@ function callTool(name, args = {}) {
         );
         if (!sub) return errRes("Matching subtask not found.");
         sub.done = args.done !== undefined ? Boolean(args.done) : true;
+      } else if (args.action === "update") {
+        const sub = task.subtasks.find(
+          (s) =>
+            (args.subtaskId && s.id === args.subtaskId) ||
+            (args.subtaskTitle && s.title.toLowerCase().includes(args.subtaskTitle.toLowerCase()))
+        );
+        if (!sub) return errRes("Matching subtask not found for update.");
+        if (args.newTitle && String(args.newTitle).trim()) sub.title = String(args.newTitle).trim();
+        if (args.weight !== undefined) {
+          const w = Number(args.weight);
+          if (!Number.isFinite(w) || w <= 0) return errRes("weight must be a positive number.");
+          sub.weight = w;
+        }
       } else if (args.action === "remove") {
         task.subtasks = task.subtasks.filter(
           (s) =>
@@ -424,6 +454,10 @@ function callTool(name, args = {}) {
       return ok(store.rebalanceSchedule(args));
     }
 
+    if (name === "planner_sync_daily_note") {
+      return ok(store.syncDailyNote(args));
+    }
+
     if (name === "planner_archive_completed") {
       return ok(store.archiveCompleted(args));
     }
@@ -455,7 +489,7 @@ function callTool(name, args = {}) {
 
 // Console / Git-Hook CLI Mode (`node mcp/obsidian-planner-mcp.mjs status | checkpoint ...`)
 const cliArgs = process.argv.slice(2);
-if (cliArgs.length > 0 && ["status", "checkpoint", "rebalance", "archive"].includes(cliArgs[0])) {
+if (cliArgs.length > 0 && ["status", "checkpoint", "rebalance", "archive", "sync-daily"].includes(cliArgs[0])) {
   const cmd = cliArgs[0];
   const flags = {};
   for (let i = 1; i < cliArgs.length; i++) {
@@ -464,6 +498,7 @@ if (cliArgs.length > 0 && ["status", "checkpoint", "rebalance", "archive"].inclu
     else if (a === "--pin-hud") flags.pinToHud = true;
     else if (a === "--dry-run") flags.dryRun = true;
     else if (a === "--include-at-risk") flags.includeAtRisk = true;
+    else if (a === "--skip-weekends") flags.skipWeekends = true;
     else if (a === "--no-roll-recurring") flags.noRollRecurring = true;
     else if (a.startsWith("--") && cliArgs[i + 1] && !cliArgs[i + 1].startsWith("--")) {
       flags[a.slice(2)] = cliArgs[++i];
@@ -491,7 +526,15 @@ if (cliArgs.length > 0 && ["status", "checkpoint", "rebalance", "archive"].inclu
       maxPerDay: flags["max-per-day"] !== undefined ? Number(flags["max-per-day"]) : 2,
       bufferDays: flags["buffer-days"] !== undefined ? Number(flags["buffer-days"]) : 2,
       includeAtRisk: Boolean(flags.includeAtRisk),
+      skipWeekends: Boolean(flags.skipWeekends),
       dryRun: Boolean(flags.dryRun),
+    });
+    process.stdout.write(JSON.stringify(res, null, 2) + "\n");
+  } else if (cmd === "sync-daily") {
+    const res = store.syncDailyNote({
+      date: flags.date,
+      dailyDir: flags["daily-dir"] || "",
+      maxItems: flags["max-items"] !== undefined ? Number(flags["max-items"]) : 5,
     });
     process.stdout.write(JSON.stringify(res, null, 2) + "\n");
   } else if (cmd === "archive") {

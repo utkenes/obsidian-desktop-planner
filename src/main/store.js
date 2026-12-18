@@ -184,6 +184,24 @@ function addDaysIso(dateStr, offsetDays) {
   return todayIsoDate(dt);
 }
 
+function nextWorkdayIso(dateStr) {
+  const dt = parseLocalDate(dateStr) || new Date();
+  while (dt.getDay() === 0 || dt.getDay() === 6) {
+    dt.setDate(dt.getDate() + 1);
+  }
+  return todayIsoDate(dt);
+}
+
+function addWorkdaysIso(dateStr, workdays) {
+  const dt = parseLocalDate(nextWorkdayIso(dateStr)) || new Date();
+  let remaining = Math.max(0, Number(workdays) || 0);
+  while (remaining > 0) {
+    dt.setDate(dt.getDate() + 1);
+    if (dt.getDay() !== 0 && dt.getDay() !== 6) remaining -= 1;
+  }
+  return todayIsoDate(dt);
+}
+
 function parseLocalDate(dateStr) {
   if (!dateStr || typeof dateStr !== "string") return null;
   const trimmed = dateStr.trim();
@@ -329,6 +347,49 @@ function getUnmetDependencies(task, tasksById) {
   return unmet;
 }
 
+function detectDependencyCycles(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  const tasksById = new Map(list.map((t) => [t.id, t]));
+  const color = new Map();
+  const stack = [];
+  const cycles = [];
+  const cyclicTaskIds = new Set();
+  const seenCycleKeys = new Set();
+
+  const dfs = (id) => {
+    color.set(id, 1);
+    stack.push(id);
+    const task = tasksById.get(id);
+    if (task && !task.completed && Array.isArray(task.dependsOn)) {
+      for (const depId of task.dependsOn) {
+        const dep = tasksById.get(depId);
+        if (!dep || dep.completed) continue;
+        const depState = color.get(depId) || 0;
+        if (depState === 0) dfs(depId);
+        else if (depState === 1) {
+          const idx = stack.indexOf(depId);
+          if (idx !== -1) {
+            const cyclePath = [...stack.slice(idx), depId];
+            const key = cyclePath.slice(0, -1).sort().join("|");
+            if (!seenCycleKeys.has(key)) {
+              seenCycleKeys.add(key);
+              cycles.push(cyclePath);
+            }
+            for (const cid of cyclePath) cyclicTaskIds.add(cid);
+          }
+        }
+      }
+    }
+    stack.pop();
+    color.set(id, 2);
+  };
+
+  for (const t of list) {
+    if (!t.completed && (color.get(t.id) || 0) === 0) dfs(t.id);
+  }
+  return { cycles, cyclicTaskIds };
+}
+
 function hasCascadingDrift(task, tasksById, referenceDateStr, visited = new Set()) {
   if (!task || !tasksById || !Array.isArray(task.dependsOn) || task.dependsOn.length === 0) return false;
   const map = tasksById instanceof Map ? tasksById : new Map((tasksById || []).map((t) => [t.id, t]));
@@ -398,6 +459,11 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = n
   const blockedBy = getUnmetDependencies(task, tasksById);
   const blocked = !(task.completed || progress >= 100) && blockedBy.length > 0;
   const cascadingRisk = blocked ? hasCascadingDrift(task, tasksById, referenceDateStr) : false;
+  let cycleDetected = false;
+  if (blocked && tasksById) {
+    const list = tasksById instanceof Map ? [...tasksById.values()] : tasksById;
+    cycleDetected = detectDependencyCycles(list).cyclicTaskIds.has(task.id);
+  }
 
   if (task.completed || progress >= 100) {
     return {
@@ -409,6 +475,7 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = n
       blocked: false,
       blockedBy: [],
       cascadingRisk: false,
+      cycleDetected: false,
     };
   }
 
@@ -422,6 +489,7 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = n
       blocked,
       blockedBy,
       cascadingRisk,
+      cycleDetected,
     };
   }
 
@@ -435,6 +503,7 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = n
       blocked,
       blockedBy,
       cascadingRisk,
+      cycleDetected,
     };
   }
 
@@ -449,12 +518,12 @@ function computeTaskDrift(task, referenceDateStr = todayIsoDate(), tasksById = n
   const driftPercent = Math.max(0, expectedProgress - progress);
 
   if (driftPercent >= 25 || (daysRemaining <= 1 && progress < 60)) {
-    return { status: "behind_schedule", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
+    return { status: "behind_schedule", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk, cycleDetected };
   }
   if (driftPercent >= 10 || (daysRemaining <= 3 && progress < 40)) {
-    return { status: "at_risk", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
+    return { status: "at_risk", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk, cycleDetected };
   }
-  return { status: "on_track", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk };
+  return { status: "on_track", progress, expectedProgress, driftPercent, daysRemaining, blocked, blockedBy, cascadingRisk, cycleDetected };
 }
 
 function normalizeTask(t, lang = ACTIVE_LANG) {
@@ -1025,6 +1094,174 @@ function renderArchiveMarkdown(state, lang = ACTIVE_LANG) {
   return fm + lines.join("\n") + "\n";
 }
 
+function renderMermaidDependencyGraph(tasks, tasksById, lang = ACTIVE_LANG, referenceDateStr = todayIsoDate()) {
+  const edges = [];
+  const involvedIds = new Set();
+  for (const t of tasks) {
+    for (const depId of t.dependsOn || []) {
+      if (tasksById.has(depId)) {
+        edges.push([depId, t.id]);
+        involvedIds.add(depId);
+        involvedIds.add(t.id);
+      }
+    }
+  }
+  if (edges.length === 0) return [];
+
+  const safeNodeId = (id) => `n_${String(id).replace(/[^a-zA-Z0-9_]/g, "_")}`;
+  const iconFor = (status) => {
+    if (status === "completed") return "✅";
+    if (status === "overdue" || status === "behind_schedule") return "🔴";
+    if (status === "at_risk") return "🟡";
+    return "🟢";
+  };
+
+  const titleHeader =
+    lang === "tr" ? "## 🕸️ Görev Bağımlılık ve Sapma Grafiği" : "## 🕸️ Dependency & Schedule Drift Graph";
+  const lines = ["", titleHeader, "", "```mermaid", "flowchart LR"];
+  for (const id of involvedIds) {
+    const t = tasksById.get(id);
+    if (!t) continue;
+    const d = computeTaskDrift(t, referenceDateStr, tasksById);
+    const cleanTitle = t.title.replace(/"/g, "'").replace(/[<>]/g, "");
+    lines.push(`  ${safeNodeId(id)}["${iconFor(d.status)} ${cleanTitle} (${fmtPct(d.progress, lang)})"]`);
+  }
+  for (const [fromId, toId] of edges) {
+    lines.push(`  ${safeNodeId(fromId)} --> ${safeNodeId(toId)}`);
+  }
+  lines.push("```");
+  return lines;
+}
+
+const DAILY_BLOCK_START = "<!-- OBSIDIAN_PLANNER_DAILY_START -->";
+const DAILY_BLOCK_END = "<!-- OBSIDIAN_PLANNER_DAILY_END -->";
+
+function renderDailyFocusBlock(state, lang = ACTIVE_LANG, targetDate = todayIsoDate(), maxItems = 5) {
+  const dict = LOCALES[lang] || LOCALES.tr;
+  const H = dict.headers;
+  const summaryName = dict.files.summary.replace(/\.md$/, "");
+  const tasksName = dict.files.tasks.replace(/\.md$/, "");
+  const tasksById = new Map((state.tasks || []).map((t) => [t.id, t]));
+  const nextAction = pickNextAction(state, targetDate);
+
+  const heading =
+    lang === "tr"
+      ? `## 🎯 AI Planlayıcı — Günlük Odak & Teslimler (${targetDate})`
+      : `## 🎯 AI Planner — Daily Execution Focus (${targetDate})`;
+  const hint =
+    lang === "tr"
+      ? `> 📊 [[00-Planner/${summaryName}|Canlı Kokpit]] • [[00-Planner/${tasksName}|Tüm Görevler]] — Kutucukları (\`[x]\`) burada işaretleyip senkronlayarak ana plana geri işleyebilirsiniz.`
+      : `> 📊 [[00-Planner/${summaryName}|Live Cockpit]] • [[00-Planner/${tasksName}|All Tasks]] — Check off (\`[x]\`) items here and sync to reconcile back into your master roadmap.`;
+
+  const lines = [DAILY_BLOCK_START, heading, hint, ""];
+
+  if (!nextAction) {
+    lines.push(`- ✅ ${H.noOpenTasks}`);
+  } else {
+    const label = lang === "tr" ? "⚡ Sıradaki Tek Adım" : "⚡ Next Single Action";
+    const projPart = nextAction.project ? ` \`[${nextAction.project}]\`` : "";
+    lines.push(`- **${label}:**${projPart} **${nextAction.taskTitle}** → **${nextAction.nextStep}** (\`${fmtPct(nextAction.progress, lang)}\` — ${dict.drift[nextAction.driftStatus]})`);
+    if (nextAction.sessionNote) lines.push(`  - 💬 *${H.sessionLabel}:* ${nextAction.sessionNote}`);
+  }
+
+  const unblockedTasks = (state.tasks || [])
+    .filter((t) => !t.completed)
+    .map((task) => ({ task, drift: computeTaskDrift(task, targetDate, tasksById) }))
+    .filter((entry) => !entry.drift.blocked)
+    .sort((a, b) => {
+      const dDiff = (DRIFT_RANK[a.drift.status] ?? 9) - (DRIFT_RANK[b.drift.status] ?? 9);
+      if (dDiff !== 0) return dDiff;
+      const pDiff = (PRIORITY_RANK[a.task.priority] ?? 9) - (PRIORITY_RANK[b.task.priority] ?? 9);
+      if (pDiff !== 0) return pDiff;
+      return (a.task.dueDate || "9999-99-99").localeCompare(b.task.dueDate || "9999-99-99");
+    });
+
+  const focusChecklist = [];
+  const cap = Math.max(1, Number(maxItems) || 5);
+  for (const { task, drift } of unblockedTasks) {
+    if (focusChecklist.length >= cap) break;
+    const openSubs = (task.subtasks || []).filter((s) => !s.done);
+    if (openSubs.length > 0) {
+      for (const sub of openSubs.slice(0, 2)) {
+        if (focusChecklist.length >= cap) break;
+        const wBadge = sub.weight && sub.weight !== 1 ? ` \`(w:${sub.weight})\`` : "";
+        focusChecklist.push(
+          `- [ ] **${task.title}:** ${sub.title}${wBadge} <!-- planner-sub:${sanitizeMeta(task.id)}:${sanitizeMeta(sub.id)} -->`
+        );
+      }
+    } else {
+      focusChecklist.push(
+        `- [ ] **${task.title}** (\`${fmtPct(drift.progress, lang)}\`) <!-- planner-task:${sanitizeMeta(task.id)} -->`
+      );
+    }
+  }
+
+  if (focusChecklist.length > 0) {
+    lines.push("", lang === "tr" ? "### 📋 Bugünün Odak Adımları" : "### 📋 Today's Focus Steps", ...focusChecklist);
+  }
+
+  const upcomingEvents = (state.events || [])
+    .filter((ev) => {
+      if (ev.completed) return false;
+      const diff = daysBetween(targetDate, ev.date);
+      return diff !== null && diff >= -1 && diff <= 7;
+    })
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+
+  if (upcomingEvents.length > 0) {
+    lines.push("", lang === "tr" ? "### ⏳ 7 Gün İçindeki Teslim & Sınavlar" : "### ⏳ Deadlines & Exams Within 7 Days");
+    for (const ev of upcomingEvents) {
+      const diff = daysBetween(targetDate, ev.date);
+      lines.push(`- **${ev.date}** (${dict.remaining(diff)}) — **${ev.title}**${ev.course ? ` \`[${ev.course}]\`` : ""}`);
+    }
+  }
+
+  lines.push(DAILY_BLOCK_END);
+  return {
+    blockMarkdown: lines.join("\n"),
+    focusItemsCount: focusChecklist.length,
+    upcomingDeadlinesCount: upcomingEvents.length,
+  };
+}
+
+function reconcileDailyBlockIntoState(dailyMarkdown, state) {
+  const startIdx = dailyMarkdown.indexOf(DAILY_BLOCK_START);
+  const endIdx = dailyMarkdown.indexOf(DAILY_BLOCK_END);
+  if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) return 0;
+
+  const blockText = dailyMarkdown.slice(startIdx, endIdx);
+  const tasksById = new Map((state.tasks || []).map((t) => [t.id, t]));
+  let reconciled = 0;
+
+  for (const rawLine of blockText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const subMatch = line.match(/^-\s+\[([ xX])\]\s+.+?<!--\s*planner-sub:([^\s:|]+):([^\s>|]+)\s*-->$/);
+    if (subMatch) {
+      const checked = subMatch[1].toLowerCase() === "x";
+      const task = tasksById.get(subMatch[2]);
+      const sub = task?.subtasks?.find((s) => s.id === subMatch[3]);
+      if (sub && Boolean(sub.done) !== checked) {
+        sub.done = checked;
+        task.updatedAt = new Date().toISOString();
+        reconciled += 1;
+      }
+      continue;
+    }
+    const taskMatch = line.match(/^-\s+\[([ xX])\]\s+.+?<!--\s*planner-task:([^\s>|]+)\s*-->$/);
+    if (taskMatch) {
+      const checked = taskMatch[1].toLowerCase() === "x";
+      const task = tasksById.get(taskMatch[2]);
+      if (task && task.subtasks.length === 0 && Boolean(task.completed) !== checked) {
+        task.completed = checked;
+        task.manualProgress = checked ? 100 : 0;
+        task.updatedAt = new Date().toISOString();
+        reconciled += 1;
+      }
+    }
+  }
+  return reconciled;
+}
+
 function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = todayIsoDate()) {
   const dict = LOCALES[lang] || LOCALES.tr;
   const H = dict.headers;
@@ -1070,6 +1307,7 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
     behind_or_overdue: driftCounts.behind_schedule + driftCounts.overdue,
   });
 
+  const { cycles } = detectDependencyCycles(state.tasks);
   const summaryLines = [
     H.summaryTitle,
     "",
@@ -1078,10 +1316,19 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
     `- **${H.scheduleHealth}:** 🟢 ${driftCounts.on_track} | 🟡 ${driftCounts.at_risk} | 🔴 ${
       driftCounts.behind_schedule + driftCounts.overdue
     }`,
-    "",
-    H.nextActionTitle,
-    "",
   ];
+
+  if (cycles.length > 0) {
+    const cycleText = cycles.map((c) => c.join(" → ")).join("; ");
+    summaryLines.push(
+      "",
+      lang === "tr"
+        ? `> [!WARNING] Döngüsel Bağımlılık Tespit Edildi: \`${cycleText}\``
+        : `> [!WARNING] Circular Dependency Detected: \`${cycleText}\``
+    );
+  }
+
+  summaryLines.push("", H.nextActionTitle, "");
 
   if (!nextAction) {
     summaryLines.push(`> ✅ ${H.noOpenTasks}`);
@@ -1136,6 +1383,8 @@ function renderMarkdownFiles(state, lang = ACTIVE_LANG, referenceDateStr = today
       summaryLines.push(`  - [${s.done ? "x" : " "}] ${s.title}${wBadge}`);
     }
   }
+
+  summaryLines.push(...renderMermaidDependencyGraph(state.tasks, tasksById, lang, referenceDateStr));
 
   summaryLines.push("", H.stickiesSection, "");
   for (const st of state.stickies) {
@@ -1468,10 +1717,12 @@ class PlannerStore {
       if (t.drift.status in driftCounts) driftCounts[t.drift.status] += 1;
       if (t.drift.blocked) driftCounts.blocked += 1;
     }
+    const { cycles } = detectDependencyCycles(state.tasks);
     return {
       ...state,
       tasks: tasksWithDrift,
       scheduleHealth: driftCounts,
+      dependencyCycles: cycles,
       nextAction: pickNextAction(state, refDate),
       calendarIcsPath: CALENDAR_ICS,
       archiveMdPath: ARCHIVE_MD,
@@ -1538,7 +1789,14 @@ class PlannerStore {
     });
   }
 
-  rebalanceSchedule({ project = "", maxPerDay = 2, bufferDays = 2, includeAtRisk = false, dryRun = false } = {}) {
+  rebalanceSchedule({
+    project = "",
+    maxPerDay = 2,
+    bufferDays = 2,
+    includeAtRisk = false,
+    skipWeekends = false,
+    dryRun = false,
+  } = {}) {
     return this.withLock(() => {
       const refDate = todayIsoDate();
       const state = this.readFromDisk();
@@ -1606,11 +1864,13 @@ class PlannerStore {
             : 1;
         const minHealthyWindow = drift.progress < 40 ? 4 : 2;
         const durationDays = Math.max(minHealthyWindow, Math.ceil(openSubEffort / 2) + buffer);
-        const newStart = maxDepDue && maxDepDue > refDate ? maxDepDue : refDate;
-        let candidateDue = addDaysIso(newStart, durationDays);
+        const rawStart = maxDepDue && maxDepDue > refDate ? maxDepDue : refDate;
+        const newStart = skipWeekends ? nextWorkdayIso(rawStart) : rawStart;
+        let candidateDue = skipWeekends ? addWorkdaysIso(newStart, durationDays) : addDaysIso(newStart, durationDays);
 
         while ((dailySlots.get(candidateDue) || 0) >= maxCap) {
-          candidateDue = addDaysIso(candidateDue, 1);
+          const nextDay = addDaysIso(candidateDue, 1);
+          candidateDue = skipWeekends ? nextWorkdayIso(nextDay) : nextDay;
         }
         if (task.startDate === newStart && task.dueDate === candidateDue) continue;
 
@@ -1728,6 +1988,71 @@ class PlannerStore {
         rolledRecurringTasksCount,
         archivedEventsCount,
         activeTasksRemaining: saved.tasks.length,
+      };
+    });
+  }
+
+  resolveDailyNotePath(dateStr = todayIsoDate(), explicitDailyDir = "") {
+    const validDate = parseLocalDate(dateStr) ? dateStr.trim() : todayIsoDate();
+    let relDir = explicitDailyDir ? String(explicitDailyDir).trim() : "";
+    if (!relDir) {
+      const candidates = ["Daily Notes", "00-Daily", "Journal", "Journals", "Günlük"];
+      relDir = candidates.find((c) => fs.existsSync(path.join(VAULT_ROOT, c))) || "00-Daily";
+    }
+    const resolvedDir = path.resolve(VAULT_ROOT, relDir);
+    const rootWithSep = VAULT_ROOT.endsWith(path.sep) ? VAULT_ROOT : `${VAULT_ROOT}${path.sep}`;
+    if (resolvedDir !== VAULT_ROOT && !resolvedDir.startsWith(rootWithSep)) {
+      throw new Error("Daily notes directory must reside inside the Obsidian vault root.");
+    }
+    return path.join(resolvedDir, `${validDate}.md`);
+  }
+
+  syncDailyNote({ date = todayIsoDate(), dailyDir = "", maxItems = 5 } = {}) {
+    return this.withLock(() => {
+      const targetDate = parseLocalDate(date) ? date.trim() : todayIsoDate();
+      const dailyFile = this.resolveDailyNotePath(targetDate, dailyDir);
+      let state = this.readFromDisk();
+      let reconciledFromDailyNote = 0;
+      let existingText = "";
+
+      if (fs.existsSync(dailyFile)) {
+        existingText = fs.readFileSync(dailyFile, "utf8");
+        reconciledFromDailyNote = reconcileDailyBlockIntoState(existingText, state);
+        if (reconciledFromDailyNote > 0) {
+          state = this.saveState(state, "daily-note-sync");
+        }
+      }
+
+      const { blockMarkdown, focusItemsCount, upcomingDeadlinesCount } = renderDailyFocusBlock(
+        state,
+        this.lang,
+        targetDate,
+        maxItems
+      );
+
+      fs.mkdirSync(path.dirname(dailyFile), { recursive: true });
+      let nextText;
+      if (existingText) {
+        const sIdx = existingText.indexOf(DAILY_BLOCK_START);
+        const eIdx = existingText.indexOf(DAILY_BLOCK_END);
+        if (sIdx !== -1 && eIdx !== -1 && eIdx > sIdx) {
+          nextText = existingText.slice(0, sIdx) + blockMarkdown + existingText.slice(eIdx + DAILY_BLOCK_END.length);
+        } else {
+          nextText = `${existingText.trimEnd()}\n\n${blockMarkdown}\n`;
+        }
+      } else {
+        nextText = `# 📅 ${targetDate}\n\n${blockMarkdown}\n`;
+      }
+
+      fs.writeFileSync(dailyFile, nextText, "utf8");
+      return {
+        status: "daily_synced",
+        date: targetDate,
+        dailyNoteFile: dailyFile,
+        reconciledFromDailyNote,
+        focusItemsCount,
+        upcomingDeadlinesCount,
+        nextAction: pickNextAction(state, targetDate),
       };
     });
   }
